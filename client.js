@@ -94,7 +94,7 @@ window.__ModuleLoader__.load({
       vBadIdFormat: 'AccessKey ID 格式不对：应以 LTAI 开头，只含字母数字，长度约 12–30 位。',
       vBadSecretFormat: 'AccessKey Secret 只含字母数字，长度 16–64 位；请确认没有多余空格或引号。',
       vGeneric: '请检查填写的内容',
-      testPass: '连接成功，可以保存了',
+      testPass: '连接成功，请点「测试并保存」按钮完成保存',
       testPassPrimary: 'DescribeCoupon 接口可用。',
       testPassFallback: '新接口 DescribeCoupon 没有返回数据，但备用接口 QueryCashCoupons 可用。',
       summaryRemaining: '剩余可用',
@@ -191,7 +191,7 @@ window.__ModuleLoader__.load({
       vBadIdFormat: 'AccessKey ID format looks wrong: it should start with LTAI, contain letters/digits only, about 12–30 characters.',
       vBadSecretFormat: 'AccessKey Secret should contain letters/digits only, 16–64 characters; check for extra spaces or quotes.',
       vGeneric: 'Please check this field',
-      testPass: 'Connection successful — you can save now',
+      testPass: 'Connection successful — click "Test and save" to finish saving',
       testPassPrimary: 'The DescribeCoupon API is reachable.',
       testPassFallback: 'DescribeCoupon returned no data, but the fallback QueryCashCoupons API works.',
       summaryRemaining: 'Remaining',
@@ -218,8 +218,17 @@ window.__ModuleLoader__.load({
 
     const CSS = `
 .alyc-page{box-sizing:border-box;height:100%;min-height:0;overflow:auto;display:flex;flex-direction:column;
+  /* Plugin-owned status colors with explicit light/dark pairs: contrast does not depend on optional theme tokens. */
+  --alyc-ok-text:#166534;--alyc-ok-bg:rgba(22,163,74,.12);--alyc-ok-border:rgba(22,163,74,.38);--alyc-ok-bar:#16a34a;
+  --alyc-warn-text:#92400e;--alyc-warn-bg:rgba(217,119,6,.12);--alyc-warn-border:rgba(217,119,6,.38);
+  --alyc-err-text:#b91c1c;--alyc-err-border:rgba(220,38,38,.42);
   padding:calc(28px + var(--dsh-frame-top-clearance,0px)) clamp(16px,2vw,24px) 48px;
   color:var(--dsw-alias-label-primary);font-size:14px;line-height:1.5}
+body[data-ds-dark-theme] .alyc-page{
+  --alyc-ok-text:#86efac;--alyc-ok-bg:rgba(34,197,94,.16);--alyc-ok-border:rgba(74,222,128,.42);--alyc-ok-bar:#4ade80;
+  --alyc-warn-text:#fcd34d;--alyc-warn-bg:rgba(245,158,11,.16);--alyc-warn-border:rgba(251,191,36,.40);
+  --alyc-err-text:#fca5a5;--alyc-err-border:rgba(248,113,113,.45);
+}
 .alyc-head{display:flex;align-items:flex-start;gap:12px;flex-wrap:wrap}
 .alyc-headText{display:flex;flex-direction:column;gap:6px;flex:1;min-width:220px}
 .alyc-title{margin:0;font-size:20px;font-weight:600;line-height:1.4}
@@ -230,8 +239,10 @@ window.__ModuleLoader__.load({
   border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-secondary)}
 .alyc-btn:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}
 .alyc-btn:disabled{opacity:.55;cursor:default}
-.alyc-btn--primary{border-color:transparent;background:var(--dsw-alias-bg-brand,var(--dsw-alias-bg-layer-3));color:var(--dsw-alias-label-on-brand,#fff)}
-.alyc-btn--primary:hover:not(:disabled){background:var(--dsw-alias-bg-brand,var(--dsw-alias-bg-layer-3));color:var(--dsw-alias-label-on-brand,#fff);opacity:.9}
+.alyc-btn--primary{border-color:#2563eb;background:#2563eb;color:#fff}
+.alyc-btn--primary:hover:not(:disabled){border-color:#1d4ed8;background:#1d4ed8;color:#fff}
+.alyc-btn--primary:active:not(:disabled){border-color:#1e40af;background:#1e40af;color:#fff}
+.alyc-btn--primary:disabled{border-color:#1d4ed8;background:#1d4ed8;color:#fff;opacity:1}
 .alyc-meta{margin-top:10px;display:flex;flex-wrap:wrap;gap:4px 14px;font-size:12px;color:var(--dsw-alias-label-tertiary);font-variant-numeric:tabular-nums}
 .alyc-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(168px,1fr));gap:12px;margin-top:18px}
 .alyc-card{border:.5px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-lg,12px);
@@ -246,21 +257,21 @@ window.__ModuleLoader__.load({
 .alyc-rowTop{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 .alyc-rowName{font-weight:600;min-width:0;overflow-wrap:anywhere}
 .alyc-chip{font-size:11px;line-height:18px;padding:0 8px;border-radius:999px;border:.5px solid transparent;white-space:nowrap}
-.alyc-chip--available{color:var(--dsw-alias-state-success-label,#1a7f4b);background:rgba(34,160,90,.14);border-color:rgba(34,160,90,.35)}
-.alyc-chip--expired{color:var(--dsw-alias-label-tertiary);background:var(--dsw-alias-bg-layer-3);border-color:var(--dsw-alias-border-l2)}
-.alyc-chip--used{color:var(--dsw-alias-state-warn-label,#a5651b);background:rgba(200,140,40,.14);border-color:rgba(200,140,40,.35)}
+.alyc-chip--available{color:var(--alyc-ok-text);background:var(--alyc-ok-bg);border-color:var(--alyc-ok-border)}
+.alyc-chip--expired{color:var(--dsw-alias-label-secondary);background:var(--dsw-alias-bg-layer-3);border-color:var(--dsw-alias-border-l2)}
+.alyc-chip--used{color:var(--alyc-warn-text);background:var(--alyc-warn-bg);border-color:var(--alyc-warn-border)}
 .alyc-amount{margin-left:auto;font-variant-numeric:tabular-nums;font-weight:600;white-space:nowrap}
 .alyc-amount small{font-weight:400;color:var(--dsw-alias-label-tertiary)}
 .alyc-bar{height:5px;border-radius:999px;background:var(--dsw-alias-bg-layer-3);overflow:hidden}
-.alyc-barFill{height:100%;border-radius:999px;background:var(--dsw-alias-state-success-label,#1a7f4b)}
+.alyc-barFill{height:100%;border-radius:999px;background:var(--alyc-ok-bar)}
 .alyc-rowMeta{display:flex;flex-wrap:wrap;gap:2px 14px;font-size:12px;color:var(--dsw-alias-label-tertiary)}
 .alyc-notice{border:.5px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-lg,12px);
   background:var(--dsw-alias-bg-layer-1);padding:18px 20px;margin-top:18px;display:flex;flex-direction:column;gap:10px}
-.alyc-notice--error{border-color:rgba(200,60,60,.45)}
-.alyc-notice--ok{border-color:rgba(34,160,90,.45)}
+.alyc-notice--error{border-color:var(--alyc-err-border)}
+.alyc-notice--ok{border-color:var(--alyc-ok-border)}
 .alyc-noticeTitle{margin:0;font-size:15px;font-weight:600}
 .alyc-notice p{margin:0;font-size:13px;color:var(--dsw-alias-label-secondary)}
-.alyc-okTitle{margin:0;font-size:14px;font-weight:600;color:var(--dsw-alias-state-success-label,#1a7f4b)}
+.alyc-okTitle{margin:0;font-size:14px;font-weight:600;color:var(--alyc-ok-text)}
 .alyc-eyebrow{font-size:12px;font-weight:600;letter-spacing:.02em;color:var(--dsw-alias-label-tertiary)}
 .alyc-steps{margin:0;padding-left:18px;font-size:13px;color:var(--dsw-alias-label-secondary);display:flex;flex-direction:column;gap:6px}
 .alyc-links{display:flex;flex-wrap:wrap;gap:6px 16px}
@@ -270,12 +281,12 @@ window.__ModuleLoader__.load({
 .alyc-input{font:inherit;font-size:13px;line-height:20px;padding:6px 10px;border-radius:var(--dsw-radius-md,8px);
   border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);min-width:0}
 .alyc-input:focus{outline:none;border-color:var(--dsw-alias-border-l3)}
-.alyc-input[aria-invalid="true"]{border-color:var(--dsw-alias-state-error-label,#c33)}
-.alyc-fieldErr{font-size:12px;color:var(--dsw-alias-state-error-label,#c33);overflow-wrap:anywhere}
+.alyc-input[aria-invalid="true"]{border-color:var(--alyc-err-text)}
+.alyc-fieldErr{font-size:12px;color:var(--alyc-err-text);overflow-wrap:anywhere}
 .alyc-formFoot{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:2px}
 .alyc-hint{font-size:12px;color:var(--dsw-alias-label-tertiary)}
 .alyc-subtle{margin:0;font-size:12px;color:var(--dsw-alias-label-tertiary)}
-.alyc-error{color:var(--dsw-alias-state-error-label,#c33);font-size:13px;overflow-wrap:anywhere}
+.alyc-error{color:var(--alyc-err-text);font-size:13px;overflow-wrap:anywhere}
 .alyc-link{color:var(--dsw-alias-label-secondary);font-size:12px;text-decoration:none;border-bottom:1px dashed var(--dsw-alias-border-l3)}
 .alyc-link:hover{color:var(--dsw-alias-label-primary)}
 .alyc-foot{margin-top:26px;font-size:12px;color:var(--dsw-alias-label-tertiary)}
