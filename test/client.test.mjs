@@ -50,3 +50,74 @@ test('诊断复制入口标注「不含密钥」，凭据表单不渲染 Secret 
   assert.match(source, /type: opts\.type, autoComplete: 'off'/)
   assert.match(source, /form\[field\]/)
 })
+
+const css = source.match(/const CSS = `([\s\S]*?)`/)?.[1] || ''
+
+/** 取单行 CSS 规则的声明体；多行规则请用正则直接匹配 css。 */
+function cssRule(selector) {
+  const line = css.split('\n').map((item) => item.trim()).find((item) => item.startsWith(`${selector}{`))
+  assert.ok(line, `找不到 CSS 规则 ${selector}`)
+  return line.slice(selector.length + 1, -1)
+}
+
+test('「测试并保存」主按钮使用不依赖主题变量的实色背景与白色文字', () => {
+  const primary = cssRule('.alyc-btn--primary')
+  assert.match(primary, /(?:^|;)background:#2563eb(?:;|$)/)
+  assert.match(primary, /(?:^|;)border-color:#2563eb(?:;|$)/)
+  assert.match(primary, /(?:^|;)color:#fff(?:;|$)/)
+  assert.doesNotMatch(primary, /var\(/)
+
+  const hover = cssRule('.alyc-btn--primary:hover:not(:disabled)')
+  assert.match(hover, /(?:^|;)background:#1d4ed8(?:;|$)/)
+  assert.match(hover, /(?:^|;)color:#fff(?:;|$)/)
+  assert.doesNotMatch(hover, /var\(/)
+
+  const active = cssRule('.alyc-btn--primary:active:not(:disabled)')
+  assert.match(active, /(?:^|;)background:#1e40af(?:;|$)/)
+  assert.match(active, /(?:^|;)color:#fff(?:;|$)/)
+
+  // 禁用时通用规则会降到 .55 透明度；主按钮必须保持实色和白字可读。
+  const disabled = cssRule('.alyc-btn--primary:disabled')
+  assert.match(disabled, /(?:^|;)background:#1d4ed8(?:;|$)/)
+  assert.match(disabled, /(?:^|;)color:#fff(?:;|$)/)
+  assert.match(disabled, /(?:^|;)opacity:1(?:;|$)/)
+})
+
+test('不再使用未在深浅主题中定义的 alias 令牌；其余主题令牌均存在于两套主题', () => {
+  for (const missing of ['bg-brand', 'label-on-brand', 'state-success-label', 'state-error-label']) {
+    assert.ok(!source.includes(`--dsw-alias-${missing}`), `不应再使用未定义令牌 --dsw-alias-${missing}`)
+  }
+  const used = [...new Set([...css.matchAll(/var\(--dsw-alias-([a-z0-9-]+)/g)].map((match) => match[1]))].sort()
+  assert.deepEqual(used, [
+    'bg-layer-1',
+    'bg-layer-2',
+    'bg-layer-3',
+    'border-l2',
+    'border-l3',
+    'interactive-bg-hover',
+    'label-primary',
+    'label-secondary',
+    'label-tertiary',
+  ])
+})
+
+test('状态与错误文字色由插件自有的浅色/深色两套变量提供，不再落到低对比度回退色', () => {
+  const light = css.match(/\.alyc-page\{([^}]*)\}/)?.[1] || ''
+  const dark = css.match(/body\[data-ds-dark-theme\] \.alyc-page\{([^}]*)\}/)?.[1] || ''
+  const color = '(?:#[0-9a-f]{6}|rgba?\\([^)]*\\))'
+  for (const name of ['ok-text', 'ok-bg', 'ok-border', 'ok-bar', 'warn-text', 'warn-bg', 'warn-border', 'err-text', 'err-border']) {
+    assert.match(light, new RegExp(`--alyc-${name}:${color}`))
+    assert.match(dark, new RegExp(`--alyc-${name}:${color}`))
+  }
+  assert.match(cssRule('.alyc-chip--available'), /color:var\(--alyc-ok-text\)/)
+  assert.match(cssRule('.alyc-chip--used'), /color:var\(--alyc-warn-text\)/)
+  assert.match(cssRule('.alyc-okTitle'), /color:var\(--alyc-ok-text\)/)
+  assert.match(cssRule('.alyc-barFill'), /background:var\(--alyc-ok-bar\)/)
+  assert.match(cssRule('.alyc-fieldErr'), /color:var\(--alyc-err-text\)/)
+  assert.match(cssRule('.alyc-error'), /color:var\(--alyc-err-text\)/)
+})
+
+test('连接成功提示明确告诉用户点「测试并保存」完成保存', () => {
+  assert.match(source, /testPass: '连接成功，请点「测试并保存」按钮完成保存'/)
+  assert.match(source, /testPass: 'Connection successful — click "Test and save" to finish saving'/)
+})
