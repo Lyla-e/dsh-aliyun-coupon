@@ -16,6 +16,7 @@ window.__ModuleLoader__.load({
     const PANEL_ID = 'aliyun-coupon'
     const API = '/api/dsh-aliyun-coupon'
     const POLICY_NAME = 'dsh-aliyun-coupon-query-price'
+    const SYSTEM_POLICY_NAME = 'AliyunBSSReadOnlyAccess'
     const POLICY_JSON = '{"Version":"1","Statement":[{"Effect":"Allow","Action":["bss:QueryPrice"],"Resource":"*"}]}'
     const CONSOLE_COUPONS = 'https://usercenter2.aliyun.com/coupons'
     const CONSOLE_RAM_USERS = 'https://ram.console.aliyun.com/users'
@@ -37,6 +38,7 @@ window.__ModuleLoader__.load({
       footnote: '数据来自阿里云 BSS OpenAPI，只读；凭证保存在本机，不会发送到除阿里云以外的任何地方。',
       loadingText: '正在查询阿里云…',
       loadFailed: '无法连接本机插件服务',
+      loadFailedHint: '请确认 DSH 正在运行且「阿里云代金券」插件已启用，然后点「重试」。',
       retry: '重试',
       errorTitle: '查询失败',
       permEyebrow: '凭证已保存，但当前没有权限',
@@ -45,6 +47,10 @@ window.__ModuleLoader__.load({
       copyFailed: '复制失败，请手动选择文本复制',
       diagnosticsTitle: '诊断信息（不含密钥）',
       rawError: '原始错误',
+      fallbackWhat: '本机插件服务或阿里云返回了未预料到的错误。请先重试；如果仍然失败，可以复制诊断信息反馈给插件维护者。',
+      fallbackStep1: '点「重试」再查询一次。',
+      fallbackStep2: '仍失败时，复制诊断信息反馈；若页面没有诊断信息，请确认 DSH 正在运行后重试。',
+      credentialErrorHint: '请按上面的提示处理后重试；如果问题持续，请确认 DSH 正在运行。',
       guideEyebrowFailed: '连接未通过，尚未保存',
       guideEyebrowSavedFailed: '已保存，但查询没有成功',
       akId: 'AccessKey ID',
@@ -64,17 +70,20 @@ window.__ModuleLoader__.load({
       setupTitle: '先配置只读 AccessKey',
       wizardIntro: '本插件用一对只读 RAM AccessKey（子用户的）查询阿里云优惠券。按下面三步准备：密钥只保存在这台电脑的 DSH 凭据存储里，浏览器只会看到打码后的 AccessKey ID。',
       w1Title: '1. 创建一个专用的 RAM 用户',
-      w1Text: '打开 RAM 用户管理 → 创建用户 → 勾选「使用永久 AccessKey 访问」（OpenAPI 调用访问），创建后复制 AccessKey ID 和 Secret。',
+      w1Text: '打开 RAM 用户管理 → 创建用户 → 访问方式只勾选「OpenAPI 调用访问」（即使用永久 AccessKey 访问），不要勾选「控制台访问」；创建后复制 AccessKey ID 和 Secret。',
       w1Link: '打开 RAM 用户管理',
       w2Title: '2. 只授予只读权限',
       w2Text: '给这个子用户授予系统策略 AliyunBSSReadOnlyAccess（只读查看费用与卡券）。不要使用主账号的 AccessKey。',
       w2Link: '打开 RAM 用户管理',
       w2PolicyLink: '查看 RAM 权限策略',
+      w2PolicyNameLabel: '要授权的系统策略名',
+      w2PolicyNameHint: '复制后在 RAM 用户详情的「权限管理 → 新增授权」里搜索这个策略名并添加。',
+      copySystemPolicyName: '复制系统策略名',
       w2PolicyTitle: '补充：查询券的适用范围需要价格接口',
       w2PolicyText: '如果之后提示「没有权限调用价格接口」，给这个子用户再加一条自定义策略（只含 bss:QueryPrice 这一个只读操作）：',
       policyNameLabel: '策略名称',
       copyPolicy: '复制策略 JSON',
-      copyPolicyName: '复制策略名',
+      copyPolicyName: '复制自定义策略名',
       w3Title: '3. 填入 AccessKey，先测试再保存',
       wizardTip: '注意：sk- 开头的是百炼 / DashScope 的 API Key，不是 RAM AccessKey，不能填在这里。',
       vMissingId: '请填写 AccessKey ID',
@@ -126,6 +135,7 @@ window.__ModuleLoader__.load({
       footnote: 'Data comes from the read-only Alibaba Cloud BSS OpenAPI. Credentials stay on this machine and are never sent anywhere except Alibaba Cloud.',
       loadingText: 'Querying Alibaba Cloud…',
       loadFailed: 'Cannot reach the local plugin service',
+      loadFailedHint: 'Make sure DSH is running and the Alibaba Cloud Coupons plugin is enabled, then click Retry.',
       retry: 'Retry',
       errorTitle: 'Query failed',
       permEyebrow: 'Credentials are saved, but access was denied',
@@ -134,6 +144,10 @@ window.__ModuleLoader__.load({
       copyFailed: 'Copy failed — select the text and copy it manually',
       diagnosticsTitle: 'Diagnostics (no secrets)',
       rawError: 'Raw error',
+      fallbackWhat: 'The local plugin service or Alibaba Cloud returned an unexpected error. Retry first; if it keeps failing, copy the diagnostics and send them to the plugin maintainer.',
+      fallbackStep1: 'Click Retry to query once more.',
+      fallbackStep2: 'Still failing? Copy the diagnostics and report them; if none are shown, confirm DSH is running and retry.',
+      credentialErrorHint: 'Fix the problem above and retry; if it persists, confirm DSH is running.',
       guideEyebrowFailed: 'Connection failed — nothing was saved',
       guideEyebrowSavedFailed: 'Saved, but the query did not succeed',
       akId: 'AccessKey ID',
@@ -153,17 +167,20 @@ window.__ModuleLoader__.load({
       setupTitle: 'Configure a read-only AccessKey first',
       wizardIntro: 'This plugin queries Alibaba Cloud coupons with a read-only RAM AccessKey pair of a sub-user. Follow the three steps below. The secret is stored only in the local DSH credential store on this machine; the browser only ever sees a masked AccessKey ID.',
       w1Title: '1. Create a dedicated RAM user',
-      w1Text: 'Open RAM user management → Create user → tick "OpenAPI call access" / "Use permanent AccessKey to access OpenAPI", then copy the AccessKey ID and Secret.',
+      w1Text: 'Open RAM user management → Create user → under Access Mode tick ONLY "OpenAPI call access" (Use permanent AccessKey to access OpenAPI); do not tick console access. Then copy the AccessKey ID and Secret.',
       w1Link: 'Open RAM user management',
       w2Title: '2. Grant read-only permission only',
       w2Text: 'Grant this sub-user the system policy AliyunBSSReadOnlyAccess (read-only view of bills and coupons). Do not use the root account AccessKey.',
       w2Link: 'Open RAM user management',
       w2PolicyLink: 'View RAM policies',
+      w2PolicyNameLabel: 'System policy to grant',
+      w2PolicyNameHint: 'After copying, open the RAM user → Permissions → Add permissions, search for this policy name and add it.',
+      copySystemPolicyName: 'Copy system policy name',
       w2PolicyTitle: 'Optional: the price API is needed to look up where coupons apply',
       w2PolicyText: 'If you later see a "no permission to call the price API" error, add this custom policy (only the single read-only action bss:QueryPrice) to the sub-user:',
       policyNameLabel: 'Policy name',
       copyPolicy: 'Copy policy JSON',
-      copyPolicyName: 'Copy policy name',
+      copyPolicyName: 'Copy custom policy name',
       w3Title: '3. Enter the AccessKey, test it, then save',
       wizardTip: 'Note: an API Key starting with sk- is a Model Studio / DashScope key, not a RAM AccessKey. It cannot be used here.',
       vMissingId: 'Enter the AccessKey ID',
@@ -412,11 +429,14 @@ window.__ModuleLoader__.load({
       return { copyState, onCopy }
     }
 
+    function copyLabel(t, copyState, key, idle) {
+      return copyState && copyState.key === key ? (copyState.ok ? t('copied') : t('copyFailed')) : idle
+    }
+
     function policyButtons({ t, copyState, onCopy, name, json }) {
-      const label = (key, idle) => copyState && copyState.key === key ? (copyState.ok ? t('copied') : t('copyFailed')) : idle
       return h(React.Fragment, null,
-        h('button', { type: 'button', className: 'alyc-btn', onClick: () => onCopy('policyName', name) }, label('policyName', t('copyPolicyName'))),
-        h('button', { type: 'button', className: 'alyc-btn', onClick: () => onCopy('policy', json) }, label('policy', t('copyPolicy'))),
+        h('button', { type: 'button', className: 'alyc-btn', onClick: () => onCopy('policyName', name) }, copyLabel(t, copyState, 'policyName', t('copyPolicyName'))),
+        h('button', { type: 'button', className: 'alyc-btn', onClick: () => onCopy('policy', json) }, copyLabel(t, copyState, 'policy', t('copyPolicy'))),
       )
     }
 
@@ -435,9 +455,12 @@ window.__ModuleLoader__.load({
       const { t, lang, guide, error, diagnostics, eyebrow, actions, onCopy, copyState } = props
       const loc = guide && typeof guide === 'object' ? (guide[lang] || guide.zh || null) : null
       const title = loc && loc.title ? loc.title : (error && error.message ? error.message : t('errorTitle'))
-      const what = loc && loc.what ? loc.what : ''
-      const steps = loc && Array.isArray(loc.steps) ? loc.steps : []
-      const links = loc && Array.isArray(loc.links) ? loc.links : []
+      const hasGuide = Boolean(loc)
+      // 没有结构化引导（例如宿主 500 或本机服务异常）时也给兜底说明和下一步，不能只甩一串错误码。
+      const what = loc && loc.what ? loc.what : (hasGuide ? '' : t('fallbackWhat'))
+      const steps = loc && Array.isArray(loc.steps) && loc.steps.length > 0 ? loc.steps : (hasGuide ? [] : [t('fallbackStep1'), t('fallbackStep2')])
+      const links = loc && Array.isArray(loc.links) && loc.links.length > 0 ? loc.links
+        : (hasGuide ? [] : [{ url: CONSOLE_COUPONS, label: { zh: t('openCoupons'), en: t('openCoupons') } }])
       const copyPolicy = loc && loc.copyPolicy ? loc.copyPolicy : ''
       const copied = copyState && copyState.key === 'diag'
       const copyLabel = copied ? (copyState.ok ? t('copied') : t('copyFailed')) : t('copyDiag')
@@ -487,8 +510,13 @@ window.__ModuleLoader__.load({
       const localErrors = useMemo(() => localValidate(form), [form])
       const shownErrors = {}
       for (const field of ['accessKeyId', 'accessKeySecret']) {
+        const value = form[field].trim()
+        const code = localErrors[field]
+        // 百炼 sk- Key、STS 临时凭证、以及明显不是 LTAI 开头的内容，输入过程中就立刻在表单内拦截说明。
+        const immediate = code === 'looksLikeBailianKey' || code === 'stsKey'
+          || (field === 'accessKeyId' && code === 'badIdPrefix' && value !== '' && !'LTAI'.startsWith(value))
         if (serverFields[field]) shownErrors[field] = serverFields[field]
-        else if (localErrors[field] && (touched[field] || submitted)) shownErrors[field] = localErrors[field]
+        else if (code && (touched[field] || submitted || immediate)) shownErrors[field] = code
       }
 
       const onChange = field => event => {
@@ -609,7 +637,10 @@ window.__ModuleLoader__.load({
       return h('div', { style: { display: 'flex', flexDirection: 'column', gap: '10px' } },
         fields,
         foot,
-        errorText ? h('div', { className: 'alyc-error', role: 'alert' }, errorText) : null,
+        errorText ? h('div', { className: 'alyc-error', role: 'alert' },
+          errorText,
+          h('div', { className: 'alyc-hint', style: { marginTop: '4px' } }, t('credentialErrorHint')),
+        ) : null,
         resultNode,
         h('div', { className: 'alyc-hint' }, t('footnote')),
       )
@@ -690,6 +721,16 @@ window.__ModuleLoader__.load({
               h('li', { className: 'alyc-wizardStep' },
                 h('h3', { className: 'alyc-wizardStepTitle' }, t('w2Title')),
                 h('p', {}, t('w2Text')),
+                h('div', { className: 'alyc-policy' },
+                  h('div', { className: 'alyc-policyName' }, `${t('w2PolicyNameLabel')}: ${SYSTEM_POLICY_NAME}`),
+                  h('div', { className: 'alyc-policyRow' },
+                    h('button', {
+                      type: 'button', className: 'alyc-btn',
+                      onClick: () => onCopy('systemPolicyName', SYSTEM_POLICY_NAME),
+                    }, copyLabel(t, copyState, 'systemPolicyName', t('copySystemPolicyName'))),
+                  ),
+                ),
+                h('p', { className: 'alyc-subtle' }, t('w2PolicyNameHint')),
                 h('div', { className: 'alyc-links' },
                   h('a', { className: 'alyc-link', href: CONSOLE_RAM_USERS, target: '_blank', rel: 'noreferrer' }, t('w2Link')),
                   h('a', { className: 'alyc-link', href: CONSOLE_RAM_POLICIES, target: '_blank', rel: 'noreferrer' }, t('w2PolicyLink')),
@@ -743,6 +784,13 @@ window.__ModuleLoader__.load({
           emptyNode = h('div', { className: 'alyc-notice' },
             h('h2', { className: 'alyc-noticeTitle' }, t('emptyVerifiedTitle')),
             h('p', {}, t('emptyVerifiedText')),
+            h('div', { className: 'alyc-formFoot' },
+              retryButton,
+              data.diagnostics ? h('button', {
+                type: 'button', className: 'alyc-btn',
+                onClick: () => onCopy('diag', data.diagnostics),
+              }, copyLabel(t, copyState, 'diag', t('copyDiag'))) : null,
+            ),
             couponLink,
           )
         } else {
@@ -830,7 +878,14 @@ window.__ModuleLoader__.load({
           ),
           metaLine,
           loading && !data ? h('div', { className: 'alyc-notice' }, h('p', {}, t('loadingText'))) : null,
-          loadError ? h('div', { className: 'alyc-notice alyc-notice--error' }, h('div', { className: 'alyc-error' }, loadError)) : null,
+          loadError ? h('div', { className: 'alyc-notice alyc-notice--error', role: 'alert' },
+            h('div', { className: 'alyc-error' }, loadError),
+            h('p', {}, t('loadFailedHint')),
+            h('div', { className: 'alyc-formFoot' },
+              h('button', { type: 'button', className: 'alyc-btn alyc-btn--primary', disabled: loading, onClick: onRefresh },
+                loading ? t('refreshing') : t('retry')),
+            ),
+          ) : null,
           wizard,
           errorCard,
           emptyNode,
