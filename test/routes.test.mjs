@@ -33,14 +33,14 @@ function makeCtx(initial = {}) {
   return { ctx, routes, store }
 }
 
-function callRoute(handler, { method = 'GET', url = '/', body, headers = {} } = {}) {
+function callRoute(handler, { method = 'GET', url = '/', body, headers = {}, remoteAddress = '127.0.0.1', host = '127.0.0.1:60460' } = {}) {
   return new Promise((resolve, reject) => {
     const payload = body === undefined ? [] : [Buffer.from(typeof body === 'string' ? body : JSON.stringify(body))]
     const req = Readable.from(payload)
     req.method = method
     req.url = url
-    req.headers = { host: '127.0.0.1:60460', ...headers }
-    req.socket = { remoteAddress: '127.0.0.1' }
+    req.headers = { host, ...headers }
+    req.socket = { remoteAddress }
     let status = 0
     let text = ''
     const res = {
@@ -99,6 +99,21 @@ test('状态变更接口拒绝跨站 / 非本机来源', async () => {
   assert.equal(evil.json.error.code, 'NotTrusted')
   const proxied = await callRoute(handler, { method: 'DELETE', headers: { 'x-forwarded-for': '127.0.0.1' } })
   assert.equal(proxied.status, 403)
+  assert.equal(store.size, 0)
+})
+
+test('拒绝非回环 remoteAddress 与非本机 Host', async () => {
+  const { routes, store } = makeCtx()
+  const handler = routes.get('/api/dsh-aliyun-coupon/credentials')
+  const remote = await callRoute(handler, { method: 'POST', remoteAddress: '192.168.1.5', body: { accessKeyId: AK_ID, accessKeySecret: AK_SECRET } })
+  assert.equal(remote.status, 403)
+  assert.equal(remote.json.error.code, 'NotTrusted')
+  const host = await callRoute(handler, { method: 'POST', host: 'evil.example', body: { accessKeyId: AK_ID, accessKeySecret: AK_SECRET } })
+  assert.equal(host.status, 403)
+  assert.equal(host.json.error.code, 'NotTrusted')
+  const lookalike = await callRoute(handler, { method: 'POST', headers: { origin: 'http://localhost.evil.example' }, body: { accessKeyId: AK_ID, accessKeySecret: AK_SECRET } })
+  assert.equal(lookalike.status, 403)
+  assert.equal(lookalike.json.error.code, 'NotTrusted')
   assert.equal(store.size, 0)
 })
 
