@@ -1,16 +1,25 @@
 /**
  * dsh-aliyun-coupon — 浏览器端：左侧边栏入口 + 代金券余额页面。
+ *
+ * 页面逻辑：先查余额；如果是关键错误（Key 不对、签名错、没权限、没开通……），
+ * 不直接只显示一串错误码，而是告诉用户「发生了什么、去哪里改、改完点重试」，
+ * 并提供不含密钥的诊断信息方便求助。
  */
 window.__ModuleLoader__.load({
   id: 'dsh-aliyun-coupon',
   factory(require) {
     const React = require('react')
     const h = React.createElement
-    const { useCallback, useEffect, useMemo, useState } = React
+    const { useCallback, useEffect, useMemo, useRef, useState } = React
 
     const NS = 'aliyunCoupon'
     const PANEL_ID = 'aliyun-coupon'
     const API = '/api/dsh-aliyun-coupon'
+    const POLICY_NAME = 'dsh-aliyun-coupon-query-price'
+    const POLICY_JSON = '{"Version":"1","Statement":[{"Effect":"Allow","Action":["bss:QueryPrice"],"Resource":"*"}]}'
+    const CONSOLE_COUPONS = 'https://usercenter2.aliyun.com/coupons'
+    const CONSOLE_RAM_USERS = 'https://ram.console.aliyun.com/users'
+    const CONSOLE_RAM_POLICIES = 'https://ram.console.aliyun.com/policies'
 
     const zh = {
       panel: '阿里云代金券',
@@ -24,20 +33,61 @@ window.__ModuleLoader__.load({
       credential: 'AccessKey',
       settings: '更换凭证',
       hideSettings: '收起',
+      consoleLink: '在阿里云控制台查看卡券',
+      footnote: '数据来自阿里云 BSS OpenAPI，只读；凭证保存在本机，不会发送到除阿里云以外的任何地方。',
+      loadingText: '正在查询阿里云…',
+      loadFailed: '无法连接本机插件服务',
+      retry: '重试',
+      errorTitle: '查询失败',
+      permEyebrow: '凭证已保存，但当前没有权限',
+      copyDiag: '复制诊断信息',
+      copied: '已复制',
+      copyFailed: '复制失败，请手动选择文本复制',
+      diagnosticsTitle: '诊断信息（不含密钥）',
+      rawError: '原始错误',
+      guideEyebrowFailed: '连接未通过，尚未保存',
+      guideEyebrowSavedFailed: '已保存，但查询没有成功',
       akId: 'AccessKey ID',
       akSecret: 'AccessKey Secret',
       akPlaceholderId: 'LTAI…',
-      akPlaceholderSecret: '只保存在本机，不会回传到浏览器',
-      save: '保存并查询',
+      akPlaceholderSecret: '只保存在本机，保存后不再显示',
+      akIdHint: '以 LTAI 开头，在 RAM 控制台的用户详情里创建',
+      test: '测试连接',
+      testing: '测试中…',
+      save: '测试并保存',
       saving: '保存中…',
       cancel: '取消',
       remove: '删除本机凭证',
+      removeConfirm: '再点一次确认删除',
+      removing: '删除中…',
+      editNote: '修改后先点「测试连接」确认无误，再点「测试并保存」。保存成功后会重新查询余额。',
       setupTitle: '先配置只读 AccessKey',
-      setupIntro: '插件用阿里云 BSS OpenAPI 查询代金券，需要一对只读 RAM AccessKey。密钥只写入本机 DSH 凭据存储，浏览器只会拿到掩码。',
-      step1: '打开阿里云 RAM 控制台 → 用户 → 创建用户，勾选「使用永久 AccessKey 访问」，只勾选 OpenAPI 调用访问。',
-      step2: '给该用户授权只读策略 AliyunBSSReadOnlyAccess（不要给主账号 AK）。',
-      step3: '把生成的 AccessKey ID 和 Secret 填到下面，保存后点刷新。',
-      openConsole: '打开 RAM 控制台',
+      wizardIntro: '本插件用一对只读 RAM AccessKey（子用户的）查询阿里云优惠券。按下面三步准备：密钥只保存在这台电脑的 DSH 凭据存储里，浏览器只会看到打码后的 AccessKey ID。',
+      w1Title: '1. 创建一个专用的 RAM 用户',
+      w1Text: '打开 RAM 用户管理 → 创建用户 → 勾选「使用永久 AccessKey 访问」（OpenAPI 调用访问），创建后复制 AccessKey ID 和 Secret。',
+      w1Link: '打开 RAM 用户管理',
+      w2Title: '2. 只授予只读权限',
+      w2Text: '给这个子用户授予系统策略 AliyunBSSReadOnlyAccess（只读查看费用与卡券）。不要使用主账号的 AccessKey。',
+      w2Link: '打开 RAM 用户管理',
+      w2PolicyLink: '查看 RAM 权限策略',
+      w2PolicyTitle: '补充：查询券的适用范围需要价格接口',
+      w2PolicyText: '如果之后提示「没有权限调用价格接口」，给这个子用户再加一条自定义策略（只含 bss:QueryPrice 这一个只读操作）：',
+      policyNameLabel: '策略名称',
+      copyPolicy: '复制策略 JSON',
+      copyPolicyName: '复制策略名',
+      w3Title: '3. 填入 AccessKey，先测试再保存',
+      wizardTip: '注意：sk- 开头的是百炼 / DashScope 的 API Key，不是 RAM AccessKey，不能填在这里。',
+      vMissingId: '请填写 AccessKey ID',
+      vMissingSecret: '请填写 AccessKey Secret',
+      vLooksLikeBailian: '这是百炼 / DashScope 的 API Key（sk- 开头），不是 RAM AccessKey。请在 RAM 控制台重新创建 AccessKey。',
+      vStsKey: '这是 STS 临时凭证的 ID，插件需要 RAM 用户的永久 AccessKey。',
+      vBadIdPrefix: 'AccessKey ID 应以 LTAI 开头，请确认没有填错或漏复制。',
+      vBadIdFormat: 'AccessKey ID 格式不对：应以 LTAI 开头，只含字母数字，长度约 12–30 位。',
+      vBadSecretFormat: 'AccessKey Secret 只含字母数字，长度 16–64 位；请确认没有多余空格或引号。',
+      vGeneric: '请检查填写的内容',
+      testPass: '连接成功，可以保存了',
+      testPassPrimary: 'DescribeCoupon 接口可用。',
+      testPassFallback: '新接口 DescribeCoupon 没有返回数据，但备用接口 QueryCashCoupons 可用。',
       summaryRemaining: '剩余可用',
       summaryFace: '券面合计',
       summaryUsed: '已抵扣',
@@ -45,22 +95,19 @@ window.__ModuleLoader__.load({
       nextExpiry: '最近到期',
       noExpiry: '无到期时间',
       couponsTitle: '券明细',
-      empty: '没有查询到代金券。',
-      emptyHint: '如果刚领取过，稍等几分钟再刷新；也可能是券已过期或已用完。',
       statusAvailable: '可用',
       statusExpired: '已过期',
       statusUsed: '已用完',
       statusOther: '其他',
-      remains: '剩余',
-      face: '面额',
       expires: '有效期至',
       permanent: '长期有效',
-      errorTitle: '查询失败',
-      retry: '重试',
-      notConfigured: '尚未配置凭证',
-      footnote: '数据来自阿里云 BSS OpenAPI，只读；凭证保存在本机，不会发送到除阿里云以外的任何地方。',
-      consoleLink: '在阿里云控制台查看卡券',
-      loadFailed: '无法连接本机插件服务',
+      emptyVerifiedTitle: '阿里云返回：当前没有代金券',
+      emptyVerifiedText: '查询接口调用成功，但只返回了空列表。刚领取的券可能有几分钟延迟；如果控制台里显示有券，稍后刷新再试。',
+      emptyUnverifiedTitle: '没有查到券，但还不能确定是不是真的没有',
+      emptyUnverifiedText: '券接口返回了空列表，而用来确认权限的探针也被拒绝了，所以可能是凭证权限不足，让阿里云「静默」返回了空列表。请按下面的提示补权限，再点重试。',
+      emptyUnknownTitle: '没有查到券，而且暂时无法确认权限',
+      emptyUnknownText: '两个券接口都成功返回了空列表，但权限探针没有成功（可能被限流或网络问题）。这不影响「现在没查到券」这个结果；请重试，或到阿里云卡券页面核对。',
+      openCoupons: '打开阿里云优惠券页面',
     }
 
     const en = {
@@ -75,20 +122,61 @@ window.__ModuleLoader__.load({
       credential: 'AccessKey',
       settings: 'Change credentials',
       hideSettings: 'Hide',
+      consoleLink: 'Open the coupon page in the Alibaba Cloud console',
+      footnote: 'Data comes from the read-only Alibaba Cloud BSS OpenAPI. Credentials stay on this machine and are never sent anywhere except Alibaba Cloud.',
+      loadingText: 'Querying Alibaba Cloud…',
+      loadFailed: 'Cannot reach the local plugin service',
+      retry: 'Retry',
+      errorTitle: 'Query failed',
+      permEyebrow: 'Credentials are saved, but access was denied',
+      copyDiag: 'Copy diagnostics',
+      copied: 'Copied',
+      copyFailed: 'Copy failed — select the text and copy it manually',
+      diagnosticsTitle: 'Diagnostics (no secrets)',
+      rawError: 'Raw error',
+      guideEyebrowFailed: 'Connection failed — nothing was saved',
+      guideEyebrowSavedFailed: 'Saved, but the query did not succeed',
       akId: 'AccessKey ID',
       akSecret: 'AccessKey Secret',
       akPlaceholderId: 'LTAI…',
-      akPlaceholderSecret: 'Stored locally, never sent back to the browser',
-      save: 'Save and query',
+      akPlaceholderSecret: 'Stored locally; never shown again after saving',
+      akIdHint: 'Starts with LTAI — create it under a RAM user.',
+      test: 'Test connection',
+      testing: 'Testing…',
+      save: 'Test and save',
       saving: 'Saving…',
       cancel: 'Cancel',
       remove: 'Remove local credentials',
+      removeConfirm: 'Click again to confirm removal',
+      removing: 'Removing…',
+      editNote: 'After editing, click "Test connection" first, then "Test and save". Saving reloads the balance.',
       setupTitle: 'Configure a read-only AccessKey first',
-      setupIntro: 'The plugin queries vouchers through the Alibaba Cloud BSS OpenAPI, which needs a read-only RAM AccessKey pair. The secret is written to the local DSH credential store; the browser only sees a masked id.',
-      step1: 'Open the Alibaba Cloud RAM console, create a RAM user with programmatic access.',
-      step2: 'Grant that user the read-only policy AliyunBSSReadOnlyAccess (do not use the root account key).',
-      step3: 'Paste the generated AccessKey ID and Secret below, save, then refresh.',
-      openConsole: 'Open the RAM console',
+      wizardIntro: 'This plugin queries Alibaba Cloud coupons with a read-only RAM AccessKey pair of a sub-user. Follow the three steps below. The secret is stored only in the local DSH credential store on this machine; the browser only ever sees a masked AccessKey ID.',
+      w1Title: '1. Create a dedicated RAM user',
+      w1Text: 'Open RAM user management → Create user → tick "OpenAPI call access" / "Use permanent AccessKey to access OpenAPI", then copy the AccessKey ID and Secret.',
+      w1Link: 'Open RAM user management',
+      w2Title: '2. Grant read-only permission only',
+      w2Text: 'Grant this sub-user the system policy AliyunBSSReadOnlyAccess (read-only view of bills and coupons). Do not use the root account AccessKey.',
+      w2Link: 'Open RAM user management',
+      w2PolicyLink: 'View RAM policies',
+      w2PolicyTitle: 'Optional: the price API is needed to look up where coupons apply',
+      w2PolicyText: 'If you later see a "no permission to call the price API" error, add this custom policy (only the single read-only action bss:QueryPrice) to the sub-user:',
+      policyNameLabel: 'Policy name',
+      copyPolicy: 'Copy policy JSON',
+      copyPolicyName: 'Copy policy name',
+      w3Title: '3. Enter the AccessKey, test it, then save',
+      wizardTip: 'Note: an API Key starting with sk- is a Model Studio / DashScope key, not a RAM AccessKey. It cannot be used here.',
+      vMissingId: 'Enter the AccessKey ID',
+      vMissingSecret: 'Enter the AccessKey Secret',
+      vLooksLikeBailian: 'This is a Model Studio / DashScope API Key (starts with sk-), not a RAM AccessKey. Create an AccessKey in the RAM console instead.',
+      vStsKey: 'This is an STS temporary credential ID. The plugin needs a RAM user\'s permanent AccessKey.',
+      vBadIdPrefix: 'An AccessKey ID should start with LTAI — check for typos or a partial paste.',
+      vBadIdFormat: 'AccessKey ID format looks wrong: it should start with LTAI, contain letters/digits only, about 12–30 characters.',
+      vBadSecretFormat: 'AccessKey Secret should contain letters/digits only, 16–64 characters; check for extra spaces or quotes.',
+      vGeneric: 'Please check this field',
+      testPass: 'Connection successful — you can save now',
+      testPassPrimary: 'The DescribeCoupon API is reachable.',
+      testPassFallback: 'DescribeCoupon returned no data, but the fallback QueryCashCoupons API works.',
       summaryRemaining: 'Remaining',
       summaryFace: 'Face value',
       summaryUsed: 'Used',
@@ -96,22 +184,19 @@ window.__ModuleLoader__.load({
       nextExpiry: 'Next expiry',
       noExpiry: 'No expiry',
       couponsTitle: 'Coupons',
-      empty: 'No coupons were returned.',
-      emptyHint: 'A newly granted coupon can take a few minutes; it may also be expired or used up.',
       statusAvailable: 'Usable',
       statusExpired: 'Expired',
       statusUsed: 'Used up',
       statusOther: 'Other',
-      remains: 'remains',
-      face: 'face',
       expires: 'Valid until',
       permanent: 'No expiry',
-      errorTitle: 'Query failed',
-      retry: 'Retry',
-      notConfigured: 'No credentials yet',
-      footnote: 'Data comes from the read-only Alibaba Cloud BSS OpenAPI. Credentials stay on this machine and are never sent anywhere except Alibaba Cloud.',
-      consoleLink: 'Open the coupon page in the Alibaba Cloud console',
-      loadFailed: 'Cannot reach the local plugin service',
+      emptyVerifiedTitle: 'Alibaba Cloud says: no coupons right now',
+      emptyVerifiedText: 'The query succeeded but returned an empty list. A newly granted coupon can take a few minutes; if the console shows one, refresh again shortly.',
+      emptyUnverifiedTitle: 'No coupons were found, but we cannot be sure there are none',
+      emptyUnverifiedText: 'The coupon APIs returned empty lists while the permission probe was also denied, so missing permissions may have made Alibaba Cloud silently return an empty list. Fix the permission below, then click Retry.',
+      emptyUnknownTitle: 'No coupons were found, and permissions could not be confirmed',
+      emptyUnknownText: 'Both coupon APIs succeeded with empty lists, but the permission probe did not succeed (rate limit or network?). The "no coupons found now" result still stands; retry, or check the Alibaba Cloud coupon page.',
+      openCoupons: 'Open the Alibaba Cloud coupons page',
     }
 
     const CSS = `
@@ -155,23 +240,42 @@ window.__ModuleLoader__.load({
 .alyc-notice{border:.5px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-lg,12px);
   background:var(--dsw-alias-bg-layer-1);padding:18px 20px;margin-top:18px;display:flex;flex-direction:column;gap:10px}
 .alyc-notice--error{border-color:rgba(200,60,60,.45)}
+.alyc-notice--ok{border-color:rgba(34,160,90,.45)}
 .alyc-noticeTitle{margin:0;font-size:15px;font-weight:600}
 .alyc-notice p{margin:0;font-size:13px;color:var(--dsw-alias-label-secondary)}
+.alyc-okTitle{margin:0;font-size:14px;font-weight:600;color:var(--dsw-alias-state-success-label,#1a7f4b)}
+.alyc-eyebrow{font-size:12px;font-weight:600;letter-spacing:.02em;color:var(--dsw-alias-label-tertiary)}
 .alyc-steps{margin:0;padding-left:18px;font-size:13px;color:var(--dsw-alias-label-secondary);display:flex;flex-direction:column;gap:6px}
+.alyc-links{display:flex;flex-wrap:wrap;gap:6px 16px}
 .alyc-form{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:10px;margin-top:4px}
 .alyc-field{display:flex;flex-direction:column;gap:5px;min-width:0}
 .alyc-field label{font-size:12px;color:var(--dsw-alias-label-tertiary)}
 .alyc-input{font:inherit;font-size:13px;line-height:20px;padding:6px 10px;border-radius:var(--dsw-radius-md,8px);
   border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);min-width:0}
 .alyc-input:focus{outline:none;border-color:var(--dsw-alias-border-l3)}
+.alyc-input[aria-invalid="true"]{border-color:var(--dsw-alias-state-error-label,#c33)}
+.alyc-fieldErr{font-size:12px;color:var(--dsw-alias-state-error-label,#c33);overflow-wrap:anywhere}
 .alyc-formFoot{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:2px}
 .alyc-hint{font-size:12px;color:var(--dsw-alias-label-tertiary)}
+.alyc-subtle{margin:0;font-size:12px;color:var(--dsw-alias-label-tertiary)}
 .alyc-error{color:var(--dsw-alias-state-error-label,#c33);font-size:13px;overflow-wrap:anywhere}
 .alyc-link{color:var(--dsw-alias-label-secondary);font-size:12px;text-decoration:none;border-bottom:1px dashed var(--dsw-alias-border-l3)}
 .alyc-link:hover{color:var(--dsw-alias-label-primary)}
 .alyc-foot{margin-top:26px;font-size:12px;color:var(--dsw-alias-label-tertiary)}
-.alyc-empty{font-size:13px;color:var(--dsw-alias-label-secondary);border:.5px dashed var(--dsw-alias-border-l2);
-  border-radius:var(--dsw-radius-md,8px);padding:16px;text-align:center}
+.alyc-codeBlock{margin:0;padding:10px 12px;border-radius:8px;background:var(--dsw-alias-bg-layer-3);
+  font:12px/1.55 ui-monospace,SFMono-Regular,Consolas,monospace;color:var(--dsw-alias-label-secondary);
+  overflow:auto;white-space:pre-wrap;word-break:break-word;max-width:100%}
+.alyc-policy{display:flex;flex-direction:column;gap:8px;padding:12px;border:.5px solid var(--dsw-alias-border-l2);
+  border-radius:8px;background:var(--dsw-alias-bg-layer-2)}
+.alyc-policyRow{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.alyc-policyName{font:12px/1.5 ui-monospace,SFMono-Regular,Consolas,monospace;color:var(--dsw-alias-label-secondary);overflow-wrap:anywhere}
+.alyc-rawError{font-size:12px;color:var(--dsw-alias-label-tertiary);overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+.alyc-diag{margin-top:2px}
+.alyc-diag summary{cursor:pointer;font-size:12px;color:var(--dsw-alias-label-tertiary)}
+.alyc-wizardSteps{display:flex;flex-direction:column;gap:14px;margin:0;padding:0;list-style:none}
+.alyc-wizardStep{display:flex;flex-direction:column;gap:5px}
+.alyc-wizardStepTitle{margin:0;font-size:13px;font-weight:600}
+.alyc-wizardStep p{margin:0;font-size:13px;color:var(--dsw-alias-label-secondary)}
 @media (prefers-reduced-motion: no-preference) { .alyc-barFill{transition:width .25s ease} }
 `
 
@@ -221,15 +325,304 @@ window.__ModuleLoader__.load({
       }))
     }
 
+    /** 与宿主 lib/validate.js 保持同一套规则：先在前端拦住明显错误，减少一次无效请求。 */
+    function localValidate(form) {
+      const fields = {}
+      const id = form.accessKeyId.trim()
+      const secret = form.accessKeySecret.trim()
+      if (!id) fields.accessKeyId = 'missingId'
+      else if (/^sk-/i.test(id)) fields.accessKeyId = 'looksLikeBailianKey'
+      else if (/^STS\./i.test(id)) fields.accessKeyId = 'stsKey'
+      else if (!id.startsWith('LTAI')) fields.accessKeyId = 'badIdPrefix'
+      else if (!/^LTAI[0-9A-Za-z]{12,30}$/.test(id)) fields.accessKeyId = 'badIdFormat'
+      if (!secret) fields.accessKeySecret = 'missingSecret'
+      else if (/^sk-/i.test(secret)) fields.accessKeySecret = 'looksLikeBailianKey'
+      else if (!/^[0-9A-Za-z]{16,64}$/.test(secret)) fields.accessKeySecret = 'badSecretFormat'
+      return fields
+    }
+
+    const VALIDATION_KEYS = {
+      missingId: 'vMissingId',
+      missingSecret: 'vMissingSecret',
+      looksLikeBailianKey: 'vLooksLikeBailian',
+      stsKey: 'vStsKey',
+      badIdPrefix: 'vBadIdPrefix',
+      badIdFormat: 'vBadIdFormat',
+      badSecretFormat: 'vBadSecretFormat',
+    }
+
+    function validationMessage(code, t) {
+      return t(VALIDATION_KEYS[code] || 'vGeneric')
+    }
+
+    function fieldsByCode(fields) {
+      const out = {}
+      for (const item of fields || []) {
+        if (item && item.field && item.code && !(item.field in out)) out[item.field] = item.code
+      }
+      return out
+    }
+
+    async function postJson(path, body) {
+      const response = await fetch(`${API}${path}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify(body),
+      })
+      const data = await response.json().catch(() => null)
+      return { status: response.status, body: data }
+    }
+
+    async function copyText(text) {
+      try {
+        if (navigator.clipboard && window.isSecureContext) {
+          await navigator.clipboard.writeText(text)
+          return true
+        }
+      } catch {
+        // 剪贴板 API 不可用时走下面的兜底。
+      }
+      try {
+        const area = document.createElement('textarea')
+        area.value = text
+        area.setAttribute('readonly', '')
+        area.style.position = 'fixed'
+        area.style.top = '-1000px'
+        area.style.opacity = '0'
+        document.body.appendChild(area)
+        area.select()
+        const ok = document.execCommand('copy')
+        area.remove()
+        return ok
+      } catch {
+        return false
+      }
+    }
+
+    function useCopy() {
+      const [copyState, setCopyState] = useState(null)
+      const timerRef = useRef(null)
+      const onCopy = useCallback(async (key, text) => {
+        const ok = await copyText(String(text || ''))
+        setCopyState({ key, ok })
+        if (timerRef.current) clearTimeout(timerRef.current)
+        timerRef.current = setTimeout(() => setCopyState(null), 2000)
+      }, [])
+      useEffect(() => () => { if (timerRef.current) clearTimeout(timerRef.current) }, [])
+      return { copyState, onCopy }
+    }
+
+    function policyButtons({ t, copyState, onCopy, name, json }) {
+      const label = (key, idle) => copyState && copyState.key === key ? (copyState.ok ? t('copied') : t('copyFailed')) : idle
+      return h(React.Fragment, null,
+        h('button', { type: 'button', className: 'alyc-btn', onClick: () => onCopy('policyName', name) }, label('policyName', t('copyPolicyName'))),
+        h('button', { type: 'button', className: 'alyc-btn', onClick: () => onCopy('policy', json) }, label('policy', t('copyPolicy'))),
+      )
+    }
+
+    function PolicyBox(props) {
+      const { t, copyPolicy, copyState, onCopy } = props
+      if (!copyPolicy) return null
+      return h('div', { className: 'alyc-policy' },
+        h('div', { className: 'alyc-policyName' }, `策略名 / Policy: ${POLICY_NAME}`),
+        h('pre', { className: 'alyc-codeBlock' }, copyPolicy),
+        h('div', { className: 'alyc-policyRow' }, policyButtons({ t, copyState, onCopy, name: POLICY_NAME, json: copyPolicy })),
+      )
+    }
+
+    /** 错误引导卡：服务端返回 { kind, zh:{title,what,steps,links,copyPolicy?}, en:{...} }。 */
+    function GuideCard(props) {
+      const { t, lang, guide, error, diagnostics, eyebrow, actions, onCopy, copyState } = props
+      const loc = guide && typeof guide === 'object' ? (guide[lang] || guide.zh || null) : null
+      const title = loc && loc.title ? loc.title : (error && error.message ? error.message : t('errorTitle'))
+      const what = loc && loc.what ? loc.what : ''
+      const steps = loc && Array.isArray(loc.steps) ? loc.steps : []
+      const links = loc && Array.isArray(loc.links) ? loc.links : []
+      const copyPolicy = loc && loc.copyPolicy ? loc.copyPolicy : ''
+      const copied = copyState && copyState.key === 'diag'
+      const copyLabel = copied ? (copyState.ok ? t('copied') : t('copyFailed')) : t('copyDiag')
+      return h('div', { className: 'alyc-notice alyc-notice--error' },
+        eyebrow ? h('div', { className: 'alyc-eyebrow' }, eyebrow) : null,
+        h('h2', { className: 'alyc-noticeTitle' }, title),
+        what ? h('p', {}, what) : null,
+        steps.length > 0 ? h('ol', { className: 'alyc-steps' }, steps.map((step, index) => h('li', { key: index }, step))) : null,
+        copyPolicy ? h(PolicyBox, { t, copyPolicy, copyState, onCopy }) : null,
+        links.length > 0 ? h('div', { className: 'alyc-links' }, links.map((link, index) => h('a', {
+          key: index, className: 'alyc-link', href: link.url, target: '_blank', rel: 'noreferrer',
+        }, link.label && (link.label[lang] || link.label.zh) ? (link.label[lang] || link.label.zh) : link.url))) : null,
+        h('div', { className: 'alyc-formFoot' },
+          actions || null,
+          diagnostics ? h('button', { type: 'button', className: 'alyc-btn', onClick: () => onCopy && onCopy('diag', diagnostics) }, copyLabel) : null,
+        ),
+        error ? h('div', { className: 'alyc-rawError' },
+          `${t('rawError')} ${error.code || 'Error'}${error.httpStatus ? ` · HTTP ${error.httpStatus}` : ''}${error.requestId ? ` · RequestId ${error.requestId}` : ''}`,
+          error.message ? h('div', {}, error.message) : null,
+        ) : null,
+        diagnostics ? h('details', { className: 'alyc-diag' },
+          h('summary', {}, t('diagnosticsTitle')),
+          h('pre', { className: 'alyc-codeBlock', style: { marginTop: '8px' } }, diagnostics),
+        ) : null,
+      )
+    }
+
+    /**
+     * 凭据表单。流程：
+     *   - 「测试连接」：POST /credentials/test，只验证不保存；
+     *   - 「测试并保存」：POST /credentials；宿主先验证，成功或仅权限类失败都会保存，
+     *     Key 不存在 / Secret 不匹配不保存（saved:false），表单留着让用户改。
+     */
+    function CredentialForm(props) {
+      const { t, lang, configured, onSaved, onCancel, onRemove } = props
+      const [form, setForm] = useState({ accessKeyId: '', accessKeySecret: '' })
+      const [touched, setTouched] = useState({})
+      const [submitted, setSubmitted] = useState(false)
+      const [serverFields, setServerFields] = useState({})
+      const [busy, setBusy] = useState('')
+      const [result, setResult] = useState(null)
+      const [resultKind, setResultKind] = useState('')
+      const [errorText, setErrorText] = useState('')
+      const [confirmRemove, setConfirmRemove] = useState(false)
+      const { copyState, onCopy } = useCopy()
+
+      const localErrors = useMemo(() => localValidate(form), [form])
+      const shownErrors = {}
+      for (const field of ['accessKeyId', 'accessKeySecret']) {
+        if (serverFields[field]) shownErrors[field] = serverFields[field]
+        else if (localErrors[field] && (touched[field] || submitted)) shownErrors[field] = localErrors[field]
+      }
+
+      const onChange = field => event => {
+        const value = event.target.value
+        setForm(current => ({ ...current, [field]: value }))
+        setServerFields(current => {
+          if (!current[field]) return current
+          const next = { ...current }
+          delete next[field]
+          return next
+        })
+        setResult(null)
+        setResultKind('')
+        setErrorText('')
+        setConfirmRemove(false)
+      }
+      const onBlur = field => () => setTouched(current => current[field] ? current : ({ ...current, [field]: true }))
+
+      const submitCredentials = useCallback(async kind => {
+        setSubmitted(true)
+        setErrorText('')
+        setResult(null)
+        setResultKind('')
+        if (Object.keys(localValidate(form)).length > 0) return
+        setBusy(kind)
+        try {
+          const payload = { accessKeyId: form.accessKeyId.trim(), accessKeySecret: form.accessKeySecret.trim() }
+          const { status, body } = await postJson(kind === 'test' ? '/credentials/test' : '/credentials', payload)
+          if (status === 400 && body && body.validation) {
+            setServerFields(fieldsByCode(body.validation.fields))
+            setErrorText(body.error && body.error.message ? body.error.message : '')
+            return
+          }
+          if (!body || typeof body !== 'object') {
+            setErrorText(`HTTP ${status}`)
+            return
+          }
+          if (kind === 'save' && body.saved === true) {
+            setForm({ accessKeyId: '', accessKeySecret: '' })
+            await onSaved()
+            return
+          }
+          if (!body.guide && !body.ok) {
+            // 宿主内部错误 / 凭据写入失败：只有错误消息可展示。
+            setErrorText((body.error && (body.error.message || body.error.code)) || `HTTP ${status}`)
+            return
+          }
+          setResult(body)
+          setResultKind(kind)
+        } catch (error) {
+          setErrorText(String(error && error.message ? error.message : error))
+        } finally {
+          setBusy('')
+        }
+      }, [form, onSaved])
+
+      const onRemoveClick = useCallback(async () => {
+        if (!confirmRemove) { setConfirmRemove(true); return }
+        setBusy('remove')
+        setErrorText('')
+        try {
+          await onRemove()
+        } catch (error) {
+          setErrorText(String(error && error.message ? error.message : error))
+        } finally {
+          setBusy('')
+          setConfirmRemove(false)
+        }
+      }, [confirmRemove, onRemove])
+
+      const fieldNode = (field, opts) => h('div', { className: 'alyc-field' },
+        h('label', { htmlFor: opts.id }, opts.label),
+        h('input', {
+          id: opts.id, className: 'alyc-input', type: opts.type, autoComplete: 'off', spellCheck: false,
+          placeholder: opts.placeholder, value: form[field], onChange: onChange(field), onBlur: onBlur(field),
+          'aria-invalid': shownErrors[field] ? 'true' : undefined,
+          'aria-describedby': shownErrors[field] ? `${opts.id}-err` : `${opts.id}-hint`,
+        }),
+        shownErrors[field]
+          ? h('div', { className: 'alyc-fieldErr', id: `${opts.id}-err`, role: 'alert' }, validationMessage(shownErrors[field], t))
+          : h('div', { className: 'alyc-hint', id: `${opts.id}-hint` }, opts.hint),
+      )
+
+      const fields = h('div', { className: 'alyc-form' },
+        fieldNode('accessKeyId', { id: 'alyc-ak-id', type: 'text', label: t('akId'), placeholder: t('akPlaceholderId'), hint: t('akIdHint') }),
+        fieldNode('accessKeySecret', { id: 'alyc-ak-secret', type: 'password', label: t('akSecret'), placeholder: t('akPlaceholderSecret'), hint: t('akPlaceholderSecret') }),
+      )
+
+      let resultNode = null
+      if (result && result.ok) {
+        resultNode = h('div', { className: 'alyc-notice alyc-notice--ok', role: 'status' },
+          h('div', { className: 'alyc-okTitle' }, t('testPass')),
+          h('p', {}, result.source === 'QueryCashCoupons' && result.fallback ? t('testPassFallback') : t('testPassPrimary')),
+        )
+      } else if (result && !result.ok) {
+        resultNode = h(GuideCard, {
+          t, lang, guide: result.guide, error: result.error, diagnostics: result.diagnostics || '',
+          eyebrow: resultKind === 'test' || result.saved === false ? t('guideEyebrowFailed') : t('guideEyebrowSavedFailed'),
+          onCopy, copyState,
+        })
+      }
+
+      const foot = h('div', { className: 'alyc-formFoot' },
+        h('button', {
+          type: 'button', className: 'alyc-btn alyc-btn--primary', disabled: busy !== '',
+          onClick: () => submitCredentials('save'),
+        }, busy === 'save' ? t('saving') : t('save')),
+        h('button', {
+          type: 'button', className: 'alyc-btn', disabled: busy !== '',
+          onClick: () => submitCredentials('test'),
+        }, busy === 'test' ? t('testing') : t('test')),
+        onCancel ? h('button', { type: 'button', className: 'alyc-btn', disabled: busy !== '', onClick: onCancel }, t('cancel')) : null,
+        configured && onRemove ? h('button', {
+          type: 'button', className: 'alyc-btn', disabled: busy !== '', onClick: onRemoveClick,
+        }, busy === 'remove' ? t('removing') : confirmRemove ? t('removeConfirm') : t('remove')) : null,
+      )
+
+      return h('div', { style: { display: 'flex', flexDirection: 'column', gap: '10px' } },
+        fields,
+        foot,
+        errorText ? h('div', { className: 'alyc-error', role: 'alert' }, errorText) : null,
+        resultNode,
+        h('div', { className: 'alyc-hint' }, t('footnote')),
+      )
+    }
+
     function CouponPage(props) {
       const t = props.t
+      const lang = t('title') === zh.title ? 'zh' : 'en'
       const [data, setData] = useState(null)
       const [loading, setLoading] = useState(true)
       const [loadError, setLoadError] = useState('')
-      const [form, setForm] = useState({ accessKeyId: '', accessKeySecret: '' })
-      const [saving, setSaving] = useState(false)
-      const [formError, setFormError] = useState('')
       const [showSettings, setShowSettings] = useState(false)
+      const { copyState, onCopy } = useCopy()
 
       const load = useCallback(async force => {
         setLoading(true)
@@ -239,8 +632,9 @@ window.__ModuleLoader__.load({
             headers: { Accept: 'application/json' },
             cache: 'no-store',
           })
-          const body = await response.json()
-          setData(body)
+          const body = await response.json().catch(() => null)
+          if (body && typeof body === 'object') setData(body)
+          else setLoadError(`${t('loadFailed')}：HTTP ${response.status}`)
         } catch (error) {
           setLoadError(`${t('loadFailed')}：${error && error.message ? error.message : error}`)
         } finally {
@@ -252,118 +646,122 @@ window.__ModuleLoader__.load({
 
       const onRefresh = useCallback(() => { void load(true) }, [load])
 
-      const onSubmit = useCallback(async event => {
-        if (event && event.preventDefault) event.preventDefault()
-        setSaving(true)
-        setFormError('')
-        try {
-          const response = await fetch(`${API}/credentials`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-            body: JSON.stringify({ accessKeyId: form.accessKeyId.trim(), accessKeySecret: form.accessKeySecret.trim() }),
-          })
-          const body = await response.json().catch(() => ({}))
-          if (!response.ok || body.ok === false) {
-            const message = body && body.error && body.error.message ? body.error.message : `HTTP ${response.status}`
-            setFormError(message)
-            return
-          }
-          setForm({ accessKeyId: '', accessKeySecret: '' })
-          setShowSettings(false)
-          await load(true)
-        } catch (error) {
-          setFormError(String(error && error.message ? error.message : error))
-        } finally {
-          setSaving(false)
-        }
-      }, [form, load])
+      const handleSaved = useCallback(async () => {
+        setShowSettings(false)
+        setData(null)
+        await load(true)
+      }, [load])
 
-      const onRemove = useCallback(async () => {
-        setSaving(true)
-        setFormError('')
-        try {
-          await fetch(`${API}/credentials`, { method: 'DELETE', headers: { Accept: 'application/json' } })
-          setShowSettings(false)
-          await load(true)
-        } finally {
-          setSaving(false)
+      const handleRemove = useCallback(async () => {
+        const response = await fetch(`${API}/credentials`, { method: 'DELETE', headers: { Accept: 'application/json' } })
+        if (!response.ok) {
+          const body = await response.json().catch(() => null)
+          throw new Error((body && body.error && body.error.message) || `HTTP ${response.status}`)
         }
+        setShowSettings(false)
+        setData(null)
+        await load(true)
       }, [load])
 
       const summary = data && data.summary ? data.summary : null
       const coupons = data && Array.isArray(data.coupons) ? data.coupons : []
       const configured = Boolean(data && data.configured)
       const failed = Boolean(data && data.ok === false)
-      const needSetup = !loading && data && !configured
+      const outcome = data ? (data.outcome || (failed ? 'error' : configured ? 'coupons' : 'unconfigured')) : 'loading'
+      const needSetup = !loading && Boolean(data) && !configured
+      const editing = configured && showSettings
 
-      const fields = useMemo(() => h('div', { className: 'alyc-form' },
-        h('div', { className: 'alyc-field' },
-          h('label', { htmlFor: 'alyc-ak-id' }, t('akId')),
-          h('input', {
-            id: 'alyc-ak-id', className: 'alyc-input', type: 'text', autoComplete: 'off', spellCheck: false,
-            placeholder: t('akPlaceholderId'), value: form.accessKeyId,
-            onChange: event => setForm(current => ({ ...current, accessKeyId: event.target.value })),
-          })),
-        h('div', { className: 'alyc-field' },
-          h('label', { htmlFor: 'alyc-ak-secret' }, t('akSecret')),
-          h('input', {
-            id: 'alyc-ak-secret', className: 'alyc-input', type: 'password', autoComplete: 'off', spellCheck: false,
-            placeholder: t('akPlaceholderSecret'), value: form.accessKeySecret,
-            onChange: event => setForm(current => ({ ...current, accessKeySecret: event.target.value })),
-          })),
-      ), [form, t])
+      const retryButton = h('button', { type: 'button', key: 'retry', className: 'alyc-btn alyc-btn--primary', disabled: loading, onClick: onRefresh }, loading ? t('refreshing') : t('retry'))
+      const settingsButton = h('button', { type: 'button', key: 'settings', className: 'alyc-btn', onClick: () => setShowSettings(true) }, t('settings'))
 
-      const formBody = h('div', { style: { display: 'flex', flexDirection: 'column', gap: '10px' } },
-        fields,
-        h('div', { className: 'alyc-formFoot' },
-          h('button', {
-            type: 'button', className: 'alyc-btn alyc-btn--primary',
-            disabled: saving || !form.accessKeyId.trim() || !form.accessKeySecret.trim(),
-            onClick: onSubmit,
-          }, saving ? t('saving') : t('save')),
-          configured ? h('button', {
-            type: 'button', className: 'alyc-btn', disabled: saving, onClick: onRemove,
-          }, t('remove')) : null,
-          configured ? h('button', {
-            type: 'button', className: 'alyc-btn', disabled: saving,
-            onClick: () => setShowSettings(false),
-          }, t('cancel')) : null,
-        ),
-        formError ? h('div', { className: 'alyc-error' }, formError) : null,
-        h('div', { className: 'alyc-hint' }, t('footnote')),
-      )
-
-      const setupNotice = h('div', { className: 'alyc-notice' },
-        h('h2', { className: 'alyc-noticeTitle' }, t('setupTitle')),
-        h('p', {}, t('setupIntro')),
-        h('ol', { className: 'alyc-steps' },
-          h('li', {}, t('step1')),
-          h('li', {}, t('step2')),
-          h('li', {}, t('step3')),
-        ),
-        h('div', {}, h('a', {
-          className: 'alyc-link', href: 'https://ram.console.aliyun.com/users', target: '_blank', rel: 'noreferrer',
-        }, t('openConsole'))),
-        h('div', { style: { height: '4px' } }),
-        formBody,
-      )
-
-      const errorNotice = failed ? h('div', { className: 'alyc-notice alyc-notice--error' },
-        h('h2', { className: 'alyc-noticeTitle' }, t('errorTitle')),
-        h('div', { className: 'alyc-error' }, `${data.error && data.error.code ? data.error.code : 'Error'}`),
-        h('p', {}, data.error && data.error.message ? data.error.message : ''),
-        h('div', { className: 'alyc-formFoot' },
-          h('button', { type: 'button', className: 'alyc-btn', disabled: loading, onClick: onRefresh }, t('retry')),
-          h('button', { type: 'button', className: 'alyc-btn', onClick: () => setShowSettings(true) }, t('settings')),
-        ),
+      // 首次配置 / 更换凭证共用的向导。
+      const wizard = needSetup || editing ? h('div', { className: 'alyc-notice' },
+        h('h2', { className: 'alyc-noticeTitle' }, editing ? t('settings') : t('setupTitle')),
+        editing
+          ? h('p', {}, t('editNote'))
+          : h(React.Fragment, null,
+            h('p', {}, t('wizardIntro')),
+            h('ol', { className: 'alyc-wizardSteps' },
+              h('li', { className: 'alyc-wizardStep' },
+                h('h3', { className: 'alyc-wizardStepTitle' }, t('w1Title')),
+                h('p', {}, t('w1Text')),
+                h('div', { className: 'alyc-links' }, h('a', { className: 'alyc-link', href: CONSOLE_RAM_USERS, target: '_blank', rel: 'noreferrer' }, t('w1Link'))),
+              ),
+              h('li', { className: 'alyc-wizardStep' },
+                h('h3', { className: 'alyc-wizardStepTitle' }, t('w2Title')),
+                h('p', {}, t('w2Text')),
+                h('div', { className: 'alyc-links' },
+                  h('a', { className: 'alyc-link', href: CONSOLE_RAM_USERS, target: '_blank', rel: 'noreferrer' }, t('w2Link')),
+                  h('a', { className: 'alyc-link', href: CONSOLE_RAM_POLICIES, target: '_blank', rel: 'noreferrer' }, t('w2PolicyLink')),
+                ),
+                h('p', { className: 'alyc-subtle' }, t('w2PolicyTitle')),
+                h('p', { className: 'alyc-subtle' }, t('w2PolicyText')),
+                h(PolicyBox, { t, copyPolicy: POLICY_JSON, copyState, onCopy }),
+              ),
+              h('li', { className: 'alyc-wizardStep' },
+                h('h3', { className: 'alyc-wizardStepTitle' }, t('w3Title')),
+                h('p', { className: 'alyc-subtle' }, t('wizardTip')),
+              ),
+            ),
+          ),
+        h(CredentialForm, {
+          t, lang, configured,
+          onSaved: handleSaved,
+          onCancel: editing ? () => setShowSettings(false) : null,
+          onRemove: configured ? handleRemove : null,
+        }),
       ) : null
 
-      const settingsNotice = configured && showSettings ? h('div', { className: 'alyc-notice' },
-        h('h2', { className: 'alyc-noticeTitle' }, t('settings')),
-        formBody,
-      ) : null
+      const errorCard = failed && !editing ? h(GuideCard, {
+        t, lang, guide: data.guide, error: data.error, diagnostics: data.diagnostics || '',
+        eyebrow: outcome === 'no_permission' ? t('permEyebrow') : null,
+        actions: h(React.Fragment, null, retryButton, settingsButton),
+        onCopy, copyState,
+      }) : null
 
-      const summaryCards = summary && !failed ? h('div', { className: 'alyc-grid' },
+      // 空结果的三种可能：确实没有 / 可能没权限 / 无法确认。
+      let emptyNode = null
+      if (data && outcome === 'empty' && !editing) {
+        const check = data.emptyCheck || {}
+        const couponLink = h('div', { className: 'alyc-links' },
+          h('a', { className: 'alyc-link', href: CONSOLE_COUPONS, target: '_blank', rel: 'noreferrer' }, t('openCoupons')),
+        )
+        if (check.verified === false) {
+          emptyNode = h(React.Fragment, null,
+            h('div', { className: 'alyc-notice' },
+              h('h2', { className: 'alyc-noticeTitle' }, t('emptyUnverifiedTitle')),
+              h('p', {}, t('emptyUnverifiedText')),
+              couponLink,
+            ),
+            h(GuideCard, {
+              t, lang, guide: check.guide, error: check.code ? { code: check.code, message: '' } : null, diagnostics: data.diagnostics || '',
+              actions: h(React.Fragment, null, retryButton, settingsButton),
+              onCopy, copyState,
+            }),
+          )
+        } else if (check.verified === true) {
+          emptyNode = h('div', { className: 'alyc-notice' },
+            h('h2', { className: 'alyc-noticeTitle' }, t('emptyVerifiedTitle')),
+            h('p', {}, t('emptyVerifiedText')),
+            couponLink,
+          )
+        } else {
+          emptyNode = h('div', { className: 'alyc-notice' },
+            h('h2', { className: 'alyc-noticeTitle' }, t('emptyUnknownTitle')),
+            h('p', {}, t('emptyUnknownText')),
+            h('div', { className: 'alyc-formFoot' },
+              retryButton, settingsButton,
+              data.diagnostics ? h('button', {
+                type: 'button', className: 'alyc-btn',
+                onClick: () => onCopy('diag', data.diagnostics),
+              }, copyState && copyState.key === 'diag' ? (copyState.ok ? t('copied') : t('copyFailed')) : t('copyDiag')) : null,
+            ),
+            couponLink,
+          )
+        }
+      }
+
+      const summaryCards = summary && outcome === 'coupons' ? h('div', { className: 'alyc-grid' },
         h('div', { className: 'alyc-card' },
           h('div', { className: 'alyc-cardLabel' }, t('summaryRemaining')),
           h('div', { className: 'alyc-cardValue' }, formatMoney(summary.remaining, summary.currency)),
@@ -381,7 +779,7 @@ window.__ModuleLoader__.load({
         ),
       ) : null
 
-      const couponRows = coupons.map((coupon, index) => {
+      const couponRows = outcome === 'coupons' ? coupons.map((coupon, index) => {
         const ratio = coupon.amount > 0 ? Math.max(0, Math.min(1, coupon.remaining / coupon.amount)) : 0
         const meta = []
         if (coupon.no) meta.push(`No. ${coupon.no}`)
@@ -401,17 +799,15 @@ window.__ModuleLoader__.load({
           h('div', { className: 'alyc-bar' }, h('div', { className: 'alyc-barFill', style: { width: `${Math.round(ratio * 100)}%` } })),
           h('div', { className: 'alyc-rowMeta' }, meta.filter(Boolean).map((text, metaIndex) => h('span', { key: metaIndex }, text))),
         )
-      })
+      }) : null
 
-      const list = coupons.length > 0
-        ? h('div', { className: 'alyc-list' }, couponRows)
-        : h('div', { className: 'alyc-empty' }, t('empty'), h('div', { className: 'alyc-hint', style: { marginTop: '6px' } }, t('emptyHint')))
+      const list = outcome === 'coupons' ? h('div', { className: 'alyc-list' }, couponRows) : null
 
-      const metaLine = data && configured && !needSetup ? h('div', { className: 'alyc-meta' },
+      const metaLine = data && configured ? h('div', { className: 'alyc-meta' },
         data.maskedAccessKeyId ? h('span', {}, `${t('credential')} ${data.maskedAccessKeyId}`) : null,
         data.fetchedAt ? h('span', {}, `${t('updatedAt')} ${formatTime(data.fetchedAt)}`) : null,
         data.source ? h('span', {}, `${t('source')} ${data.source}${data.cached ? t('cached') : ''}`) : null,
-        h('a', { className: 'alyc-link', href: 'https://usercenter2.aliyun.com/coupons', target: '_blank', rel: 'noreferrer' }, t('consoleLink')),
+        h('a', { className: 'alyc-link', href: CONSOLE_COUPONS, target: '_blank', rel: 'noreferrer' }, t('consoleLink')),
       ) : null
 
       return h(React.Fragment, null,
@@ -423,23 +819,24 @@ window.__ModuleLoader__.load({
               h('div', { className: 'alyc-desc' }, t('subtitle')),
             ),
             h('div', { className: 'alyc-actions' },
-              configured && !needSetup ? h('button', {
+              configured && !showSettings ? h('button', {
                 type: 'button', className: 'alyc-btn', disabled: loading, onClick: onRefresh,
               }, loading ? t('refreshing') : t('refresh')) : null,
-              configured && !needSetup && !showSettings ? h('button', {
-                type: 'button', className: 'alyc-btn', onClick: () => setShowSettings(true),
-              }, t('settings')) : null,
+              configured && !showSettings ? settingsButton : null,
+              configured && showSettings ? h('button', {
+                type: 'button', className: 'alyc-btn', onClick: () => setShowSettings(false),
+              }, t('hideSettings')) : null,
             ),
           ),
           metaLine,
-          loading && !data ? h('div', { className: 'alyc-notice' }, h('p', {}, `${t('refreshing')}`)) : null,
+          loading && !data ? h('div', { className: 'alyc-notice' }, h('p', {}, t('loadingText'))) : null,
           loadError ? h('div', { className: 'alyc-notice alyc-notice--error' }, h('div', { className: 'alyc-error' }, loadError)) : null,
-          needSetup ? setupNotice : null,
-          errorNotice,
-          settingsNotice,
+          wizard,
+          errorCard,
+          emptyNode,
           summaryCards,
-          !failed && configured ? h('h2', { className: 'alyc-sectionTitle' }, t('couponsTitle')) : null,
-          !failed && configured ? list : null,
+          outcome === 'coupons' && !editing ? h('h2', { className: 'alyc-sectionTitle' }, t('couponsTitle')) : null,
+          outcome === 'coupons' && !editing ? list : null,
           h('div', { className: 'alyc-foot' }, t('footnote')),
         ),
       )

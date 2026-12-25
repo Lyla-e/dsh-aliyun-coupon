@@ -6,24 +6,39 @@
  * 浏览器只能拿到掩码后的 AccessKeyId 和余额数字。
  */
 import crypto from 'node:crypto'
+import { readFileSync } from 'node:fs'
+import { buildDiagnostics, buildGuide, classifyApiError, errorCode, maskAccessKeyId, redactSensitive } from './lib/diagnose.js'
+import { queryCoupons, summarize, verifyCredentials } from './lib/query.js'
+import { validateCredentials } from './lib/validate.js'
 
 const API_HOST = 'business.aliyuncs.com'
 const CREDENTIAL_ID = 'ALIYUN_ACCESS_KEY_ID'
 const CREDENTIAL_SECRET = 'ALIYUN_ACCESS_KEY_SECRET'
 const ROUTE_PREFIX = '/api/dsh-aliyun-coupon'
 const CACHE_TTL_MS = 60_000
+const PLUGIN_VERSION = (() => {
+  try {
+    return JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version || '0.0.0'
+  } catch {
+    return '0.0.0'
+  }
+})()
 
 export const inject = ['webServer', 'credentials']
 
 class ApiError extends Error {
-  constructor(code, message) {
+  constructor(code, message, info = {}) {
     super(message)
+    this.name = 'ApiError'
     this.code = code
+    if (Number.isInteger(info.httpStatus)) this.httpStatus = info.httpStatus
+    if (info.requestId) this.requestId = String(info.requestId)
+    if (info.api) this.api = info.api
   }
 }
 
-function fail(code, message) {
-  return new ApiError(code, message)
+function fail(code, message, info) {
+  return new ApiError(code, message, info)
 }
 
 /** RFC 3986 编码，阿里云 RPC 签名要求。 */
@@ -42,6 +57,7 @@ function signQuery(params, accessKeySecret) {
   return `${canonical}&Signature=${percentEncode(signature)}`
 }
 
+/** 只向 business.aliyuncs.com 发起签名后的只读 GET；把阿里云的 Code/RequestId/HTTP 状态带回来。 */
 async function callApi(action, version, params, accessKeyId, accessKeySecret) {
   const all = {
     ...params,
@@ -59,116 +75,21 @@ async function callApi(action, version, params, accessKeyId, accessKeySecret) {
   try {
     response = await fetch(url, { signal: AbortSignal.timeout(15_000) })
   } catch (error) {
-    throw fail('NetworkError', `无法连接阿里云 ${API_HOST}：${error?.message || error}`)
+    const timeout = error?.name === 'TimeoutError' || error?.name === 'AbortError'
+    throw fail(timeout ? 'TimeoutError' : 'NetworkError', `无法连接阿里云 ${API_HOST}：${error?.message || error}`, { api: action })
   }
   const text = await response.text()
   let body
   try {
     body = JSON.parse(text)
   } catch {
-    throw fail('BadResponse', `阿里云返回了非 JSON 响应（HTTP ${response.status}）`)
+    throw fail('BadResponse', `阿里云返回了非 JSON 响应（HTTP ${response.status}）`, { httpStatus: response.status, api: action })
   }
   if (body && typeof body.Code === 'string' && body.Code !== 'Success') {
-    throw fail(body.Code, body.Message || body.Code)
+    throw fail(body.Code, body.Message || body.Code, { httpStatus: response.status, requestId: body.RequestId, api: action })
   }
-  if (!response.ok) throw fail('HttpError', `阿里云返回 HTTP ${response.status}`)
+  if (!response.ok) throw fail('HttpError', `阿里云返回 HTTP ${response.status}`, { httpStatus: response.status, requestId: body?.RequestId, api: action })
   return body
-}
-
-function toNumber(value) {
-  const number = Number.parseFloat(String(value ?? '').replace(/,/g, ''))
-  return Number.isFinite(number) ? number : 0
-}
-
-function normalizeStatus(raw) {
-  const text = String(raw ?? '').toLowerCase()
-  if (text.includes('avail')) return 'available'
-  if (text.includes('expire')) return 'expired'
-  if (text.includes('used') || text.includes('cancel') || text.includes('deduct')) return 'used'
-  return 'other'
-}
-
-function maskCouponNo(raw) {
-  const text = String(raw ?? '')
-  if (text.length <= 6) return text
-  return `${text.slice(0, 4)}****${text.slice(-4)}`
-}
-
-function fromDescribeCoupon(item) {
-  return {
-    no: maskCouponNo(item.CouponNo),
-    type: item.CouponTypeName || item.CouponType || '代金券',
-    amount: toNumber(item.Amount),
-    remaining: toNumber(item.RemainAmount),
-    status: normalizeStatus(item.Status),
-    start: item.StartTime || null,
-    end: item.EndTime || null,
-    currency: item.Currency || 'CNY',
-    scope: Array.isArray(item.ItemNames) && item.ItemNames.length ? item.ItemNames.join('、') : '',
-    note: item.Remark || '',
-    limit: item.MoneyLimit || '',
-  }
-}
-
-function fromCashCoupon(item) {
-  return {
-    no: maskCouponNo(item.CashCouponNo),
-    type: '代金券',
-    amount: toNumber(item.NominalValue),
-    remaining: toNumber(item.Balance),
-    status: normalizeStatus(item.Status),
-    start: item.EffectiveTime || null,
-    end: item.ExpiryTime || null,
-    currency: 'CNY',
-    scope: [item.ApplicableProducts, item.ApplicableScenarios].filter(Boolean).join(' · '),
-    note: item.Description || '',
-    limit: '',
-  }
-}
-
-/**
- * 优先用新费用中心的 DescribeCoupon（带剩余金额），为空或被拒时退回
- * QueryCashCoupons（旧代金券接口）。
- */
-async function queryCoupons(accessKeyId, accessKeySecret) {
-  const problems = []
-  try {
-    const body = await callApi('DescribeCoupon', '2023-09-30', { CurrentPage: 1, PageSize: 50 }, accessKeyId, accessKeySecret)
-    const coupons = (Array.isArray(body?.Data) ? body.Data : []).map(fromDescribeCoupon)
-    if (coupons.length > 0) return { source: 'DescribeCoupon', coupons }
-  } catch (error) {
-    problems.push(error)
-  }
-  try {
-    const body = await callApi('QueryCashCoupons', '2017-12-14', {}, accessKeyId, accessKeySecret)
-    const list = body?.Data?.CashCoupon
-    const coupons = (Array.isArray(list) ? list : []).map(fromCashCoupon)
-    if (coupons.length > 0) return { source: 'QueryCashCoupons', coupons }
-  } catch (error) {
-    problems.push(error)
-  }
-  if (problems.length >= 2) throw problems[0]
-  return { source: 'DescribeCoupon', coupons: [] }
-}
-
-function summarize(coupons) {
-  const available = coupons.filter(coupon => coupon.status === 'available')
-  const remaining = available.reduce((sum, coupon) => sum + coupon.remaining, 0)
-  const faceValue = available.reduce((sum, coupon) => sum + coupon.amount, 0)
-  const expiring = available
-    .filter(coupon => coupon.end)
-    .map(coupon => ({ coupon, time: Date.parse(coupon.end) }))
-    .filter(entry => Number.isFinite(entry.time))
-    .sort((a, b) => a.time - b.time)[0]
-  return {
-    remaining: Number(remaining.toFixed(2)),
-    faceValue: Number(faceValue.toFixed(2)),
-    used: Number(Math.max(faceValue - remaining, 0).toFixed(2)),
-    availableCount: available.length,
-    totalCount: coupons.length,
-    currency: coupons.find(coupon => coupon.currency)?.currency || 'CNY',
-    nextExpiry: expiring ? { at: expiring.coupon.end, no: expiring.coupon.no } : null,
-  }
 }
 
 async function readCredential(ctx, ref) {
@@ -182,10 +103,32 @@ async function readCredential(ctx, ref) {
   return typeof fromEnv === 'string' ? fromEnv.trim() : ''
 }
 
-function maskAccessKeyId(accessKeyId) {
-  if (!accessKeyId) return null
-  if (accessKeyId.length <= 8) return `${accessKeyId.slice(0, 2)}…`
-  return `${accessKeyId.slice(0, 6)}…${accessKeyId.slice(-4)}`
+function sanitizeError(error, accessKeyId, accessKeySecret) {
+  const source = error || {}
+  const out = {
+    code: errorCode(source),
+    message: redactSensitive(String(source.message ?? '').slice(0, 300), { accessKeyId, accessKeySecret }),
+  }
+  if (Number.isInteger(source.httpStatus)) out.httpStatus = source.httpStatus
+  if (source.requestId) out.requestId = source.requestId
+  if (source.api) out.api = source.api
+  return out
+}
+
+function failurePayload({ accessKeyId, accessKeySecret, maskedAccessKeyId, error, attempts, outcome, fetchedAt, source = null, emptyCheck = null }) {
+  const safeError = sanitizeError(error, accessKeyId, accessKeySecret)
+  const safeAttempts = (attempts || []).map(attempt => attempt.ok ? attempt : { ...attempt, error: sanitizeError(attempt.error, accessKeyId, accessKeySecret) })
+  const diagnostics = buildDiagnostics({
+    version: PLUGIN_VERSION,
+    generatedAt: fetchedAt,
+    accessKeyId,
+    secrets: { accessKeyId, accessKeySecret },
+    attempts: safeAttempts,
+    error: safeError,
+    source,
+    emptyCheck,
+  })
+  return { ok: false, configured: true, outcome: outcome || 'error', maskedAccessKeyId, fetchedAt, error: safeError, guide: buildGuide(safeError), diagnostics }
 }
 
 async function buildOverview(ctx, state, force) {
@@ -193,24 +136,27 @@ async function buildOverview(ctx, state, force) {
   const accessKeySecret = await readCredential(ctx, CREDENTIAL_SECRET)
   const maskedAccessKeyId = maskAccessKeyId(accessKeyId)
   if (!accessKeyId || !accessKeySecret) {
-    return { ok: true, configured: false, maskedAccessKeyId: null, fetchedAt: new Date().toISOString() }
+    return { ok: true, configured: false, outcome: 'unconfigured', maskedAccessKeyId: null, fetchedAt: new Date().toISOString() }
   }
   const now = Date.now()
   if (!force && state.cache && now - state.cacheAt < CACHE_TTL_MS) {
     return { ...state.cache, cached: true }
   }
-  try {
-    const { source, coupons } = await queryCoupons(accessKeyId, accessKeySecret)
-    coupons.sort((a, b) => {
+  const result = await queryCoupons(accessKeyId, accessKeySecret, callApi)
+  const fetchedAt = new Date().toISOString()
+
+  if (result.status === 'ok') {
+    const coupons = result.coupons.sort((a, b) => {
       const rank = item => (item.status === 'available' ? 0 : item.status === 'expired' ? 1 : 2)
-      return rank(a) - rank(b) || toNumber(b.remaining) - toNumber(a.remaining)
+      return rank(a) - rank(b) || Number(b.remaining) - Number(a.remaining)
     })
     const payload = {
       ok: true,
       configured: true,
+      outcome: 'coupons',
       maskedAccessKeyId,
-      source,
-      fetchedAt: new Date().toISOString(),
+      source: result.source,
+      fetchedAt,
       cached: false,
       summary: summarize(coupons),
       coupons,
@@ -218,15 +164,46 @@ async function buildOverview(ctx, state, force) {
     state.cache = payload
     state.cacheAt = now
     return payload
-  } catch (error) {
-    return {
-      ok: false,
-      configured: true,
-      maskedAccessKeyId,
-      fetchedAt: new Date().toISOString(),
-      error: { code: error?.code || 'Unknown', message: String(error?.message || error).slice(0, 300) },
-    }
   }
+
+  if (result.status === 'empty') {
+    const payload = {
+      ok: true,
+      configured: true,
+      outcome: 'empty',
+      maskedAccessKeyId,
+      source: result.source,
+      fetchedAt,
+      cached: false,
+      summary: summarize([]),
+      coupons: [],
+      emptyCheck: result.emptyCheck || null,
+      diagnostics: buildDiagnostics({
+        version: PLUGIN_VERSION,
+        generatedAt: fetchedAt,
+        accessKeyId,
+        secrets: { accessKeyId, accessKeySecret },
+        attempts: result.attempts,
+        error: null,
+        source: result.source,
+        emptyCheck: result.emptyCheck || null,
+      }),
+    }
+    state.cache = payload
+    state.cacheAt = now
+    return payload
+  }
+
+  // 失败不写缓存：用户改完权限后点「重试」应立即生效。
+  return failurePayload({
+    accessKeyId,
+    accessKeySecret,
+    maskedAccessKeyId,
+    error: result.error,
+    attempts: result.attempts,
+    outcome: result.status === 'no_permission' ? 'no_permission' : 'error',
+    fetchedAt,
+  })
 }
 
 function json(res, status, body) {
@@ -285,6 +262,24 @@ function readBody(req, limit = 64 * 1024) {
   })
 }
 
+async function readJsonBody(req, res) {
+  try {
+    return { ok: true, value: JSON.parse(await readBody(req)) }
+  } catch {
+    json(res, 400, { ok: false, error: { code: 'BadRequest', message: '请求体必须是 JSON' } })
+    return { ok: false }
+  }
+}
+
+function validationFailure(res, check) {
+  return json(res, 400, {
+    ok: false,
+    saved: false,
+    validation: { fields: check.fields },
+    error: { code: 'InvalidCredentialFormat', message: '凭证格式不正确，请按表单提示修改 AccessKey ID / AccessKey Secret' },
+  })
+}
+
 export function apply(ctx) {
   const state = { cache: null, cacheAt: 0 }
 
@@ -305,6 +300,29 @@ export function apply(ctx) {
         }
       },
     }))
+
+    // 保存前先「测试连接」：只发只读查询，不写任何状态。签名错误/Key 不存在直接拒绝保存，
+    // 其余错误（权限、限流、网络等）允许保存，由页面给出对应的修复引导。
+    disposers.push(ctx.webServer.register({
+      kind: 'exact',
+      path: `${ROUTE_PREFIX}/credentials/test`,
+      handler: async (req, res) => {
+        if (req.method !== 'POST') return json(res, 405, { ok: false, error: { code: 'MethodNotAllowed', message: '只支持 POST' } })
+        if (!trustedRequest(req)) return json(res, 403, { ok: false, error: { code: 'NotTrusted', message: '只接受本机请求' } })
+        const parsed = await readJsonBody(req, res)
+        if (!parsed.ok) return
+        const check = validateCredentials(parsed.value)
+        if (!check.ok) return validationFailure(res, check)
+        const { accessKeyId, accessKeySecret } = check.normalized
+        try {
+          const verify = await verifyCredentials(accessKeyId, accessKeySecret, callApi, { version: PLUGIN_VERSION })
+          json(res, 200, { ...verify, testedAt: new Date().toISOString() })
+        } catch (error) {
+          json(res, 500, { ok: false, error: { code: 'InternalError', message: String(error?.message || error).slice(0, 300) } })
+        }
+      },
+    }))
+
     disposers.push(ctx.webServer.register({
       kind: 'exact',
       path: `${ROUTE_PREFIX}/credentials`,
@@ -317,28 +335,33 @@ export function apply(ctx) {
           return json(res, 200, { ok: true, configured: false, maskedAccessKeyId: null })
         }
         if (req.method !== 'POST') return json(res, 405, { ok: false, error: { code: 'MethodNotAllowed', message: '只支持 POST / DELETE' } })
-        let body
+        const parsed = await readJsonBody(req, res)
+        if (!parsed.ok) return
+        const check = validateCredentials(parsed.value)
+        if (!check.ok) return validationFailure(res, check)
+        const { accessKeyId, accessKeySecret } = check.normalized
+
+        let verify
         try {
-          body = JSON.parse(await readBody(req))
-        } catch {
-          return json(res, 400, { ok: false, error: { code: 'BadRequest', message: '请求体必须是 JSON' } })
+          verify = await verifyCredentials(accessKeyId, accessKeySecret, callApi, { version: PLUGIN_VERSION })
+        } catch (error) {
+          return json(res, 500, { ok: false, saved: false, error: { code: 'InternalError', message: String(error?.message || error).slice(0, 300) } })
         }
-        const accessKeyId = typeof body?.accessKeyId === 'string' ? body.accessKeyId.trim() : ''
-        const accessKeySecret = typeof body?.accessKeySecret === 'string' ? body.accessKeySecret.trim() : ''
-        if (!accessKeyId || !accessKeySecret) {
-          return json(res, 400, { ok: false, error: { code: 'MissingCredential', message: 'AccessKey ID 和 AccessKey Secret 都需要填写' } })
-        }
-        if (!/^LTAI[\w-]+$/.test(accessKeyId)) {
-          return json(res, 400, { ok: false, error: { code: 'BadAccessKeyId', message: 'AccessKey ID 应以 LTAI 开头（不是百炼的 sk- Key）' } })
+        const kind = verify.ok ? null : classifyApiError(verify.error)
+        const rejected = kind === 'invalid_key' || kind === 'bad_signature'
+        if (rejected) {
+          // Key 不存在或 Secret 不匹配：这对凭据不可能工作，不写入凭据存储。
+          return json(res, 200, { ...verify, ok: false, saved: false, testedAt: new Date().toISOString() })
         }
         try {
           await ctx.credentials.set(CREDENTIAL_ID, accessKeyId)
           await ctx.credentials.set(CREDENTIAL_SECRET, accessKeySecret)
         } catch (error) {
-          return json(res, 500, { ok: false, error: { code: 'CredentialWriteFailed', message: `凭据保存失败：${String(error?.message || error).slice(0, 200)}` } })
+          return json(res, 500, { ok: false, saved: false, error: { code: 'CredentialWriteFailed', message: `凭据保存失败：${String(error?.message || error).slice(0, 200)}` } })
         }
         state.cache = null
-        json(res, 200, { ok: true, configured: true, maskedAccessKeyId: maskAccessKeyId(accessKeyId) })
+        const saved = { ...verify, ok: verify.ok, saved: true, configured: true, maskedAccessKeyId: maskAccessKeyId(accessKeyId), testedAt: new Date().toISOString() }
+        json(res, 200, saved)
       },
     }))
     return () => { for (const dispose of disposers) dispose() }

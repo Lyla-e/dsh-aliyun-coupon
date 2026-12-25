@@ -1,0 +1,293 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {
+  fromCashCoupon,
+  fromDescribeCoupon,
+  maskCouponNo,
+  normalizeStatus,
+  pickPrimaryError,
+  queryCoupons,
+  summarize,
+  verifyCredentials,
+} from '../lib/query.js'
+
+const ID = 'LTAI5tAbCdEfGhIjKlMnOp'
+const SECRET = 'AbCdEfGhIjKlMnOpQrStUvWxYz0123'
+
+class MockApiError extends Error {
+  constructor(code, message = code, extra = {}) {
+    super(message)
+    this.code = code
+    Object.assign(this, extra)
+  }
+}
+
+/** handlers: { [action]: object | Error | (args) => object }；没有处理器的 action 视为 test 漏配。 */
+function mockApi(handlers) {
+  const calls = []
+  const fn = async (action, version, params, accessKeyId, accessKeySecret) => {
+    calls.push({ action, version, params, accessKeyId, accessKeySecret })
+    const handler = handlers[action]
+    if (handler === undefined) throw new MockApiError('UnexpectedAction', `no handler for ${action}`)
+    if (handler instanceof Error) throw handler
+    return typeof handler === 'function' ? handler({ action, version, params }) : handler
+  }
+  return { fn, calls }
+}
+
+const describeBody = (list) => ({ Data: list })
+const cashBody = (list) => ({ Data: { CashCoupon: list } })
+
+const describeItem = (overrides = {}) => ({
+  CouponNo: 'ABCD1234567890EFGH',
+  CouponTypeName: '抵用券',
+  Amount: '300.00',
+  RemainAmount: '218.50',
+  Status: 'Available',
+  StartTime: '2026-12-01 00:00:00',
+  EndTime: '2027-03-01 23:59:59',
+  Currency: 'CNY',
+  ItemNames: ['ECS', 'OSS'],
+  Remark: '新用户礼包',
+  MoneyLimit: '满 100 可用',
+  ...overrides,
+})
+
+test('字段归一化与旧版保持一致', () => {
+  assert.equal(normalizeStatus('Available'), 'available')
+  assert.equal(normalizeStatus('EXPIRED'), 'expired')
+  assert.equal(normalizeStatus('Used'), 'used')
+  assert.equal(normalizeStatus('Cancelled'), 'used')
+  assert.equal(normalizeStatus('weird'), 'other')
+  assert.equal(maskCouponNo('ABCD1234567890EFGH'), 'ABCD****EFGH')
+  assert.equal(maskCouponNo('SHORT'), 'SHORT')
+
+  const d = fromDescribeCoupon(describeItem())
+  assert.equal(d.no, 'ABCD****EFGH')
+  assert.equal(d.remaining, 218.5)
+  assert.equal(d.amount, 300)
+  assert.equal(d.type, '抵用券')
+  assert.equal(d.status, 'available')
+  assert.equal(d.scope, 'ECS、OSS')
+  assert.equal(d.currency, 'CNY')
+
+  const c = fromCashCoupon({ CashCouponNo: 'CASH12345678', NominalValue: '50', Balance: '20', Status: 'Available', EffectiveTime: 'a', ExpiryTime: 'b', ApplicableProducts: 'ECS', ApplicableScenarios: '按量付费' })
+  assert.equal(c.no, 'CASH****5678')
+  assert.equal(c.amount, 50)
+  assert.equal(c.remaining, 20)
+  assert.equal(c.scope, 'ECS · 按量付费')
+})
+
+test('summarize 只把可用券计入剩余/面额，并给出最近到期', () => {
+  const coupons = [
+    fromDescribeCoupon(describeItem({ RemainAmount: '100', Amount: '200', EndTime: '2027-03-01' })),
+    fromDescribeCoupon(describeItem({ CouponNo: 'ZZZZ12345678', RemainAmount: '30', Amount: '50', EndTime: '2027-01-15' })),
+    fromDescribeCoupon(describeItem({ CouponNo: 'YYYY12345678', RemainAmount: '80', Amount: '300', Status: 'Expired', EndTime: '2026-01-01' })),
+  ]
+  const summary = summarize(coupons)
+  assert.equal(summary.remaining, 130)
+  assert.equal(summary.faceValue, 250)
+  assert.equal(summary.used, 120)
+  assert.equal(summary.availableCount, 2)
+  assert.equal(summary.totalCount, 3)
+  assert.equal(summary.currency, 'CNY')
+  assert.equal(summary.nextExpiry.at, '2027-01-15')
+  assert.equal(summary.nextExpiry.no, 'ZZZZ****5678')
+})
+
+test('DescribeCoupon 有数据：成功，不再调用旧接口', async () => {
+  const api = mockApi({ DescribeCoupon: describeBody([describeItem()]) })
+  const result = await queryCoupons(ID, SECRET, api.fn)
+  assert.equal(result.status, 'ok')
+  assert.equal(result.source, 'DescribeCoupon')
+  assert.equal(result.coupons.length, 1)
+  assert.equal(result.coupons[0].remaining, 218.5)
+  assert.deepEqual(api.calls.map(call => call.action), ['DescribeCoupon'])
+  assert.equal(api.calls[0].version, '2023-09-30')
+  assert.equal(api.calls[0].accessKeyId, ID)
+})
+
+test('DescribeCoupon 为空时回退 QueryCashCoupons，旧接口有数据则成功', async () => {
+  const api = mockApi({
+    DescribeCoupon: describeBody([]),
+    QueryCashCoupons: cashBody([{ CashCouponNo: 'CASH12345678', NominalValue: '300', Balance: '120', Status: 'Available' }]),
+  })
+  const result = await queryCoupons(ID, SECRET, api.fn)
+  assert.equal(result.status, 'ok')
+  assert.equal(result.source, 'QueryCashCoupons')
+  assert.equal(result.coupons[0].remaining, 120)
+  assert.deepEqual(api.calls.map(call => call.action), ['DescribeCoupon', 'QueryCashCoupons'])
+  assert.equal(api.calls[1].version, '2017-12-14')
+})
+
+test('DescribeCoupon 被拒（无权限）时仍回退旧接口，旧接口有数据即成功', async () => {
+  const api = mockApi({
+    DescribeCoupon: new MockApiError('NoPermission', 'denied'),
+    QueryCashCoupons: cashBody([{ CashCouponNo: 'CASH12345678', NominalValue: '300', Balance: '120', Status: 'Available' }]),
+  })
+  const result = await queryCoupons(ID, SECRET, api.fn)
+  assert.equal(result.status, 'ok')
+  assert.equal(result.source, 'QueryCashCoupons')
+  const failedAttempt = result.attempts.find(attempt => !attempt.ok)
+  assert.equal(failedAttempt.error.code, 'NoPermission')
+})
+
+test('两个接口都无权限：归为 no_permission，而不是空列表', async () => {
+  const api = mockApi({
+    DescribeCoupon: new MockApiError('NoPermission', 'You are not authorized'),
+    QueryCashCoupons: new MockApiError('Forbidden.RAM', 'no permission'),
+  })
+  const result = await queryCoupons(ID, SECRET, api.fn)
+  assert.equal(result.status, 'no_permission')
+  assert.equal(result.error.code, 'NoPermission')
+  assert.deepEqual(result.attempts.map(attempt => attempt.ok), [false, false])
+})
+
+test('缺 bss:QueryPrice 权限：优先展示更具体的 SubAccountNoQueryPricePermission', async () => {
+  const api = mockApi({
+    DescribeCoupon: new MockApiError('NoPermission', 'denied'),
+    QueryCashCoupons: new MockApiError('SubAccountNoQueryPricePermission', 'no query price permission'),
+  })
+  const result = await queryCoupons(ID, SECRET, api.fn)
+  assert.equal(result.status, 'no_permission')
+  assert.equal(result.error.code, 'SubAccountNoQueryPricePermission')
+})
+
+test('账号级缺 QueryPrice 权限：归为 no_permission 并带上账号级错误码', async () => {
+  const api = mockApi({
+    DescribeCoupon: new MockApiError('AccountNoQueryPricePermission', 'account has no permission'),
+    QueryCashCoupons: new MockApiError('AccountNoQueryPricePermission', 'account has no permission'),
+  })
+  const result = await queryCoupons(ID, SECRET, api.fn)
+  assert.equal(result.status, 'no_permission')
+  assert.equal(result.error.code, 'AccountNoQueryPricePermission')
+})
+
+test('Key 无效时即使另一个接口报无权限，也优先报 Key 无效', async () => {
+  const api = mockApi({
+    DescribeCoupon: new MockApiError('InvalidAccessKeyId.NotFound', 'not found', { httpStatus: 404 }),
+    QueryCashCoupons: new MockApiError('NoPermission', 'denied'),
+  })
+  const result = await queryCoupons(ID, SECRET, api.fn)
+  assert.equal(result.status, 'error')
+  assert.equal(result.error.code, 'InvalidAccessKeyId.NotFound')
+  assert.equal(result.error.httpStatus, 404)
+})
+
+test('接口报错但错误消息回显了 Secret：结果与诊断里都会被脱敏', async () => {
+  const api = mockApi({
+    DescribeCoupon: new MockApiError('SignatureDoesNotMatch', `bad signature for ${ID} with ${SECRET}`),
+    QueryCashCoupons: new MockApiError('SignatureDoesNotMatch', `bad signature with ${SECRET}`),
+  })
+  const result = await queryCoupons(ID, SECRET, api.fn)
+  assert.equal(result.status, 'error')
+  assert.ok(!result.error.message.includes(SECRET))
+  assert.ok(!result.error.message.includes(ID))
+  assert.ok(!JSON.stringify(result.attempts).includes(SECRET))
+})
+
+test('两个接口都成功但都为空 + 探针成功：empty 且 verified=true（真的没券）', async () => {
+  const api = mockApi({
+    DescribeCoupon: describeBody([]),
+    QueryCashCoupons: cashBody([]),
+    QueryAccountBalance: { Code: 'Success', Data: { AvailableBalance: '0.00' } },
+  })
+  const result = await queryCoupons(ID, SECRET, api.fn)
+  assert.equal(result.status, 'empty')
+  assert.equal(result.source, 'DescribeCoupon')
+  assert.deepEqual(result.coupons, [])
+  assert.equal(result.emptyCheck.verified, true)
+  assert.equal(result.emptyCheck.code, undefined)
+  assert.deepEqual(api.calls.map(call => call.action), ['DescribeCoupon', 'QueryCashCoupons', 'QueryAccountBalance'])
+  assert.equal(api.calls[2].version, '2017-12-14')
+})
+
+test('空列表 + 探针被拒（无权限）：empty 且 verified=false，并附带权限引导', async () => {
+  const api = mockApi({
+    DescribeCoupon: describeBody([]),
+    QueryCashCoupons: cashBody([]),
+    QueryAccountBalance: new MockApiError('NoPermission', 'denied'),
+  })
+  const result = await queryCoupons(ID, SECRET, api.fn)
+  assert.equal(result.status, 'empty')
+  assert.equal(result.emptyCheck.verified, false)
+  assert.equal(result.emptyCheck.code, 'NoPermission')
+  assert.equal(result.emptyCheck.guide.kind, 'permission')
+})
+
+test('空列表 + 探针报 Throttling：无法确定（verified=null），不误判为权限不足', async () => {
+  const api = mockApi({
+    DescribeCoupon: describeBody([]),
+    QueryCashCoupons: cashBody([]),
+    QueryAccountBalance: new MockApiError('Throttling', 'slow down'),
+  })
+  const result = await queryCoupons(ID, SECRET, api.fn)
+  assert.equal(result.status, 'empty')
+  assert.equal(result.emptyCheck.verified, null)
+  assert.equal(result.emptyCheck.code, 'Throttling')
+  assert.equal(result.emptyCheck.guide, undefined)
+})
+
+test('DescribeCoupon 成功但为空、QueryCashCoupons 无权限：按无权限处理而非空列表', async () => {
+  const api = mockApi({
+    DescribeCoupon: describeBody([]),
+    QueryCashCoupons: new MockApiError('NoPermission', 'denied'),
+  })
+  const result = await queryCoupons(ID, SECRET, api.fn)
+  assert.equal(result.status, 'no_permission')
+  assert.equal(result.error.code, 'NoPermission')
+})
+
+test('多个失败时 pickPrimaryError 按根因优先级取舍', () => {
+  const attempts = [
+    { ok: false, action: 'QueryCashCoupons', error: { code: 'Throttling' } },
+    { ok: false, action: 'DescribeCoupon', error: { code: 'InvalidAccessKeyId.NotFound' } },
+  ]
+  assert.equal(pickPrimaryError(attempts).action, 'DescribeCoupon')
+  assert.equal(pickPrimaryError([{ ok: true }]), null)
+})
+
+test('测试连接：DescribeCoupon 成功 → ok，只调用一次，诊断含版本与掩码前缀', async () => {
+  const api = mockApi({ DescribeCoupon: describeBody([describeItem()]) })
+  const result = await verifyCredentials(ID, SECRET, api.fn, { version: '9.9.9' })
+  assert.equal(result.ok, true)
+  assert.equal(result.source, 'DescribeCoupon')
+  assert.equal(result.fallback, false)
+  assert.equal(result.error, undefined)
+  assert.equal(result.attempts.length, 1)
+  assert.equal(api.calls[0].params.PageSize, 1)
+  assert.match(result.diagnostics, /插件版本: 9\.9\.9/)
+  assert.match(result.diagnostics, /LTAI5t…MnOp/)
+  assert.ok(!result.diagnostics.includes(SECRET))
+  assert.ok(!result.diagnostics.includes(ID))
+})
+
+test('测试连接：新接口失败、旧接口成功 → ok 且 fallback=true', async () => {
+  const api = mockApi({
+    DescribeCoupon: new MockApiError('NoPermission', 'denied'),
+    QueryCashCoupons: cashBody([{ CashCouponNo: 'CASH12345678', NominalValue: '300', Balance: '120', Status: 'Available' }]),
+  })
+  const result = await verifyCredentials(ID, SECRET, api.fn, { version: '9.9.9' })
+  assert.equal(result.ok, true)
+  assert.equal(result.source, 'QueryCashCoupons')
+  assert.equal(result.fallback, true)
+  assert.equal(result.attempts.length, 2)
+  assert.equal(result.attempts[0].ok, false)
+  assert.match(result.diagnostics, /DescribeCoupon\(2023-09-30\): 失败 NoPermission/)
+  assert.match(result.diagnostics, /QueryCashCoupons\(2017-12-14\): 成功/)
+})
+
+test('测试连接：两个都失败 → ok=false，带错误与修复引导；诊断不泄露密钥', async () => {
+  const api = mockApi({
+    DescribeCoupon: new MockApiError('InvalidAccessKeyId.NotFound', `Specified access key ${ID} is not found`, { httpStatus: 404, requestId: 'REQ-404' }),
+    QueryCashCoupons: new MockApiError('InvalidAccessKeyId.NotFound', 'not found', { httpStatus: 404, requestId: 'REQ-404' }),
+  })
+  const result = await verifyCredentials(ID, SECRET, api.fn, { version: '9.9.9' })
+  assert.equal(result.ok, false)
+  assert.equal(result.error.code, 'InvalidAccessKeyId.NotFound')
+  assert.equal(result.guide.kind, 'invalid_key')
+  assert.ok(!result.diagnostics.includes(SECRET))
+  assert.ok(!result.diagnostics.includes(ID))
+  assert.match(result.diagnostics, /RequestId=REQ-404/)
+  assert.match(result.diagnostics, /HTTP 404/)
+})

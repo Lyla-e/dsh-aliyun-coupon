@@ -1,0 +1,235 @@
+/**
+ * 宿主路由层的流程测试：用内存里的假凭据存储 + 假 fetch，不访问真实阿里云。
+ * 覆盖：未配置 → 格式校验 → 测试连接（不保存）→ 保存被拒（不写存储）
+ *      → 保存成功（权限失败也保存，页面可引导）→ 查询 → 缓存 → 刷新 → 删除。
+ */
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { Readable } from 'node:stream'
+import { apply, inject } from '../index.js'
+
+// 明显是占位值的测试夹具：分段拼接，避免被 GitHub 密钥扫描误判成真实凭据。
+const AK_ID = ['LTAI', '5t', 'Test', 'Only', '00000000'].join('')
+const AK_SECRET = ['Test', 'Only', 'NotReal', '0000000000000000'].join('')
+
+function makeCtx(initial = {}) {
+  const routes = new Map()
+  const store = new Map(Object.entries(initial))
+  const ctx = {
+    webServer: {
+      register(route) {
+        routes.set(route.path, route.handler)
+        return () => routes.delete(route.path)
+      },
+    },
+    credentials: {
+      async resolve(ref) { return store.has(ref) ? { value: store.get(ref) } : null },
+      async set(ref, value) { store.set(ref, value) },
+      async unset(ref) { store.delete(ref) },
+    },
+    effect(fn) { this.disposable = fn() },
+  }
+  apply(ctx)
+  return { ctx, routes, store }
+}
+
+function callRoute(handler, { method = 'GET', url = '/', body, headers = {} } = {}) {
+  return new Promise((resolve, reject) => {
+    const payload = body === undefined ? [] : [Buffer.from(typeof body === 'string' ? body : JSON.stringify(body))]
+    const req = Readable.from(payload)
+    req.method = method
+    req.url = url
+    req.headers = { host: '127.0.0.1:60460', ...headers }
+    req.socket = { remoteAddress: '127.0.0.1' }
+    let status = 0
+    let text = ''
+    const res = {
+      writeHead(code) { status = code },
+      end(chunk) {
+        text += chunk ? String(chunk) : ''
+        let json = null
+        try { json = JSON.parse(text) } catch { json = null }
+        resolve({ status, json, text })
+      },
+    }
+    Promise.resolve(handler(req, res)).catch(reject)
+  })
+}
+
+function mockFetch(responder) {
+  const original = globalThis.fetch
+  const calls = []
+  globalThis.fetch = async url => {
+    const parsed = new URL(String(url))
+    const action = parsed.searchParams.get('Action')
+    calls.push({ action, version: parsed.searchParams.get('Version') })
+    const reply = await responder(action, parsed, calls.length)
+    if (reply instanceof Error) throw reply
+    return new Response(JSON.stringify(reply.body), { status: reply.status ?? 200, headers: { 'Content-Type': 'application/json' } })
+  }
+  return { calls, restore: () => { globalThis.fetch = original } }
+}
+
+const OK_COUPON = {
+  Code: 'Success', RequestId: 'REQ-OK',
+  Data: [{ CouponNo: 'ABCD12345678', CouponTypeName: '满减券', Amount: '300', RemainAmount: '280', Status: 'Available', StartTime: '2026-01-01T00:00:00Z', EndTime: '2027-01-01T00:00:00Z', Currency: 'CNY' }],
+}
+const FORBIDDEN = { status: 403, body: { Code: 'Forbidden.RAM', Message: `User not authorized ${AK_ID} / ${AK_SECRET}`, RequestId: 'REQ-PERM' } }
+const NOT_FOUND = { status: 404, body: { Code: 'InvalidAccessKeyId.NotFound', Message: 'Specified access key is not found.', RequestId: 'REQ-NF' } }
+
+test('未配置时 overview 返回 unconfigured，且不请求阿里云', async () => {
+  assert.ok(inject.includes('webServer') && inject.includes('credentials'))
+  const { routes } = makeCtx()
+  const mock = mockFetch(() => { throw new Error('should not fetch') })
+  try {
+    const res = await callRoute(routes.get('/api/dsh-aliyun-coupon/overview'), { url: '/api/dsh-aliyun-coupon/overview' })
+    assert.equal(res.status, 200)
+    assert.equal(res.json.ok, true)
+    assert.equal(res.json.configured, false)
+    assert.equal(res.json.outcome, 'unconfigured')
+    assert.equal(mock.calls.length, 0)
+  } finally { mock.restore() }
+})
+
+test('状态变更接口拒绝跨站 / 非本机来源', async () => {
+  const { routes, store } = makeCtx()
+  const handler = routes.get('/api/dsh-aliyun-coupon/credentials')
+  const evil = await callRoute(handler, { method: 'POST', headers: { origin: 'https://evil.example' }, body: { accessKeyId: AK_ID, accessKeySecret: AK_SECRET } })
+  assert.equal(evil.status, 403)
+  assert.equal(evil.json.error.code, 'NotTrusted')
+  const proxied = await callRoute(handler, { method: 'DELETE', headers: { 'x-forwarded-for': '127.0.0.1' } })
+  assert.equal(proxied.status, 403)
+  assert.equal(store.size, 0)
+})
+
+test('格式不对时 400，并给出字段级错误码', async () => {
+  const { routes } = makeCtx()
+  const mock = mockFetch(() => { throw new Error('should not fetch') })
+  try {
+    const res = await callRoute(routes.get('/api/dsh-aliyun-coupon/credentials'), { method: 'POST', body: { accessKeyId: 'sk-abc123', accessKeySecret: 'sk-xyz789' } })
+    assert.equal(res.status, 400)
+    assert.equal(res.json.ok, false)
+    assert.equal(res.json.validation.fields.length, 2)
+    assert.ok(res.json.validation.fields.every(item => item.code === 'looksLikeBailianKey'))
+    const testRes = await callRoute(routes.get('/api/dsh-aliyun-coupon/credentials/test'), { method: 'POST', body: 'not json' })
+    assert.equal(testRes.status, 400)
+    assert.equal(mock.calls.length, 0)
+  } finally { mock.restore() }
+})
+
+test('测试连接成功：返回来源与诊断，但不写入凭据', async () => {
+  const { routes, store } = makeCtx()
+  const mock = mockFetch(action => action === 'DescribeCoupon' ? { body: OK_COUPON } : { body: { Code: 'Success', Data: {} } })
+  try {
+    const res = await callRoute(routes.get('/api/dsh-aliyun-coupon/credentials/test'), { method: 'POST', body: { accessKeyId: ` ${AK_ID} `, accessKeySecret: ` ${AK_SECRET} ` } })
+    assert.equal(res.status, 200)
+    assert.equal(res.json.ok, true)
+    assert.equal(res.json.source, 'DescribeCoupon')
+    assert.equal(res.json.fallback, false)
+    assert.equal(mock.calls[0].action, 'DescribeCoupon')
+    assert.equal(mock.calls[0].version, '2023-09-30')
+    assert.equal(store.size, 0)
+    assert.ok(res.json.diagnostics.includes('DescribeCoupon(2023-09-30)'))
+    assert.ok(!res.json.diagnostics.includes(AK_SECRET))
+  } finally { mock.restore() }
+})
+
+test('Key 不存在：不保存（saved:false），并返回 invalid_key 引导', async () => {
+  const { routes, store } = makeCtx()
+  const mock = mockFetch(() => NOT_FOUND)
+  try {
+    const res = await callRoute(routes.get('/api/dsh-aliyun-coupon/credentials'), { method: 'POST', body: { accessKeyId: AK_ID, accessKeySecret: AK_SECRET } })
+    assert.equal(res.status, 200)
+    assert.equal(res.json.ok, false)
+    assert.equal(res.json.saved, false)
+    assert.equal(res.json.guide.kind, 'invalid_key')
+    assert.equal(res.json.error.code, 'InvalidAccessKeyId.NotFound')
+    assert.equal(mock.calls.length, 2)
+    assert.equal(store.size, 0)
+    assert.ok(!JSON.stringify(res.json).includes(AK_SECRET), '响应中不应出现 Secret')
+  } finally { mock.restore() }
+})
+
+test('保存成功：查询、缓存命中、强制刷新、删除', async () => {
+  const { routes, store } = makeCtx()
+  const mock = mockFetch(action => action === 'DescribeCoupon' ? { body: OK_COUPON } : { body: { Code: 'Success' } })
+  try {
+    const saved = await callRoute(routes.get('/api/dsh-aliyun-coupon/credentials'), { method: 'POST', body: { accessKeyId: AK_ID, accessKeySecret: AK_SECRET } })
+    assert.equal(saved.json.saved, true)
+    assert.equal(saved.json.ok, true)
+    assert.equal(saved.json.maskedAccessKeyId, 'LTAI5t…0000')
+    assert.equal(store.get('ALIYUN_ACCESS_KEY_ID'), AK_ID)
+    assert.equal(store.get('ALIYUN_ACCESS_KEY_SECRET'), AK_SECRET)
+
+    const before = mock.calls.length
+    const first = await callRoute(routes.get('/api/dsh-aliyun-coupon/overview'), { url: '/api/dsh-aliyun-coupon/overview' })
+    assert.equal(first.json.ok, true)
+    assert.equal(first.json.outcome, 'coupons')
+    assert.equal(first.json.cached, false)
+    assert.equal(first.json.summary.remaining, 280)
+    assert.equal(first.json.coupons.length, 1)
+    const second = await callRoute(routes.get('/api/dsh-aliyun-coupon/overview'), { url: '/api/dsh-aliyun-coupon/overview' })
+    assert.equal(second.json.cached, true)
+    assert.equal(mock.calls.length, before + 1, '第二次读取应命中 60s 缓存')
+    const third = await callRoute(routes.get('/api/dsh-aliyun-coupon/overview'), { url: '/api/dsh-aliyun-coupon/overview?refresh=1' })
+    assert.equal(third.json.cached, false)
+    assert.equal(mock.calls.length, before + 2)
+
+    const removed = await callRoute(routes.get('/api/dsh-aliyun-coupon/credentials'), { method: 'DELETE' })
+    assert.equal(removed.json.configured, false)
+    assert.equal(store.size, 0)
+    const afterRemove = await callRoute(routes.get('/api/dsh-aliyun-coupon/overview'), { url: '/api/dsh-aliyun-coupon/overview' })
+    assert.equal(afterRemove.json.outcome, 'unconfigured')
+  } finally { mock.restore() }
+})
+
+test('保存时权限不足：凭证照存但 ok:false；overview 给出 no_permission 引导与脱敏诊断', async () => {
+  const { routes, store } = makeCtx()
+  const mock = mockFetch(() => FORBIDDEN)
+  try {
+    const saved = await callRoute(routes.get('/api/dsh-aliyun-coupon/credentials'), { method: 'POST', body: { accessKeyId: AK_ID, accessKeySecret: AK_SECRET } })
+    assert.equal(saved.json.saved, true)
+    assert.equal(saved.json.ok, false)
+    assert.equal(saved.json.guide.kind, 'permission')
+    assert.equal(store.size, 2)
+
+    const overview = await callRoute(routes.get('/api/dsh-aliyun-coupon/overview'), { url: '/api/dsh-aliyun-coupon/overview' })
+    assert.equal(overview.json.ok, false)
+    assert.equal(overview.json.outcome, 'no_permission')
+    assert.equal(overview.json.guide.kind, 'permission')
+    assert.ok(Array.isArray(overview.json.guide.zh.steps) && overview.json.guide.zh.steps.length > 0)
+    assert.ok(overview.json.diagnostics.includes('Forbidden.RAM'))
+    assert.ok(!overview.json.diagnostics.includes(AK_SECRET))
+    assert.ok(!overview.json.diagnostics.includes(AK_ID))
+    assert.ok(!overview.json.error.message.includes(AK_SECRET))
+    assert.ok(!overview.json.error.message.includes(AK_ID))
+
+    // 失败不缓存：恢复权限后下一次读取立即成功，无需 refresh。
+    mock.restore()
+    const mock2 = mockFetch(action => action === 'DescribeCoupon' ? { body: OK_COUPON } : { body: { Code: 'Success' } })
+    try {
+      const recovered = await callRoute(routes.get('/api/dsh-aliyun-coupon/overview'), { url: '/api/dsh-aliyun-coupon/overview' })
+      assert.equal(recovered.json.ok, true)
+      assert.equal(recovered.json.outcome, 'coupons')
+    } finally { mock2.restore() }
+  } finally { mock.restore() }
+})
+
+test('两个接口都成功但为空：探针成功 → empty + verified:true', async () => {
+  const { routes } = makeCtx()
+  const mock = mockFetch(action => {
+    if (action === 'QueryAccountBalance') return { body: { Code: 'Success', Data: { AvailableBalance: '0' } } }
+    return { body: { Code: 'Success', Data: action === 'DescribeCoupon' ? [] : { CashCoupon: [] } } }
+  })
+  try {
+    await callRoute(routes.get('/api/dsh-aliyun-coupon/credentials'), { method: 'POST', body: { accessKeyId: AK_ID, accessKeySecret: AK_SECRET } })
+    const res = await callRoute(routes.get('/api/dsh-aliyun-coupon/overview'), { url: '/api/dsh-aliyun-coupon/overview' })
+    assert.equal(res.json.ok, true)
+    assert.equal(res.json.outcome, 'empty')
+    assert.equal(res.json.emptyCheck.verified, true)
+    assert.equal(res.json.emptyCheck.probe, 'QueryAccountBalance')
+    assert.ok(res.json.diagnostics.includes('空列表校验'))
+    const actions = mock.calls.map(call => call.action)
+    assert.deepEqual(actions.slice(-3), ['DescribeCoupon', 'QueryCashCoupons', 'QueryAccountBalance'])
+  } finally { mock.restore() }
+})
