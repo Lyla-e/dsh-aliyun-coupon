@@ -1,6 +1,6 @@
 {
   "name": "dsh-aliyun-coupon",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "private": true,
   "description": "在 DeepSeek Harness 左侧边栏显示阿里云代金券/抵用券余额（BSS OpenAPI 只读查询，凭证只留本机）。",
   "type": "module",

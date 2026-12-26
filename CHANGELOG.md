@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.2.2] — 2026-12-26
+
+### Security
+
+- 回环 Host 校验改为严格四段 IPv4 正则，`127.evil.com` 等 DNS rebinding 主机名不再被当作本机。
+- 所有对外错误出口（含 `InternalError`、`CredentialWriteFailed`、`CredentialDeleteFailed`）统一先脱敏、再截断，修复跨截断边界的密钥前缀泄露。
+- 出网请求设置 `redirect: 'error'`，不自动跟随重定向；响应体流式读取并设 2 MiB 上限，超限返回 `ResponseTooLarge`（按上游故障处理）。
+- 强制刷新 `refresh=1` 增加 5 秒最小间隔（间隔内返回上次结果与 `retryAfterMs`），并发的 overview 查询合并为一次上游请求。
+- 缓存键改为「掩码 AccessKeyId + 凭据指纹」，本机凭证或环境变量变化后旧缓存立即失效；查询途中凭据变化时旧结果不回填。
+
+### Fixed
+
+- 凭证写入改为可回滚：先写 ID 再写 Secret 时若第二步失败，恢复旧值或清理半成品，并如实返回 `partial` / `rolledBack`，不再留下错配对或误报 `saved:false`；删除同理先删 Secret，失败时恢复并报告。
+- 环境变量兜底整对读取且不与会话存储混用；删除本机凭证后环境变量仍生效时，界面明确标注「环境变量」来源。
+- 保存策略收紧：网络错误/限流/上游 5xx/未知错误不再覆盖旧凭证，保留旧值并提示可重试；仅验证通过或权限类错误才落盘。
+- `DescribeCoupon` 按 `TotalCount` 翻页取全（最多 100 页），后续页失败/短页/达到上限时标记 `complete:false` 并保留失败诊断，不再只取第一页 50 张而汇总错误。
+- 两个券接口空/失败混合时优先按 `empty` 三态判定，失败信息保留在诊断里；`verifyCredentials` 与 overview 共用同一套判定。
+- 错误分类补齐时钟偏差类（`InvalidTimeStamp.Expired`、`RequestTimeTooSkewed`）并提示校时；无 Code 的 401/403 归为权限、5xx 归为上游。
+- 券状态归一化先匹配 `Unused` / `NotUsed` 再匹配 `used`，不再把未使用券误判成已用完。
+- 界面主题变量全部补显式浅/深色 fallback，`.alyc-chip--other` 补中性色，按钮/输入框/链接/折叠项加 `:focus-visible` 焦点样式；浅色与深色主题下文字、按钮、控件边界均满足 WCAG AA 对比度。
+
 ## [0.2.1] — 2026-12-25
 
 ### Fixed

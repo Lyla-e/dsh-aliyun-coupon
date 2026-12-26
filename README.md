@@ -13,7 +13,7 @@
 - 左侧边栏入口「阿里云代金券」，点开进入页面；
 - 顶部三张卡片：剩余可用、券面合计（含已抵扣）、最近到期；
 - 每张券一行：剩余/面额、进度条、状态（可用 / 已过期 / 已用完）、券号（脱敏）、有效期、适用产品；
-- 「刷新」强制重查，宿主对成功结果做 60 秒缓存，避免触发接口频控。
+- `DescribeCoupon` 按 `TotalCount` 自动翻页取全（不再只取第一页 50 张）；「刷新」强制重查（5 秒内重复点击复用上次结果），宿主对成功结果做 60 秒缓存，避免触发接口频控。
 
 ![侧栏入口与余额概览](assets/screenshot-sidebar.png)
 
@@ -116,7 +116,8 @@ AccessKey ID（只留前缀与后四位）、每次接口尝试的动作/版本/
 浏览器只能拿到掩码后的 AccessKeyId；插件只把签名请求发给 `business.aliyuncs.com`。
 
 也可以不用界面，直接给 DSH 进程设置环境变量 `ALIYUN_ACCESS_KEY_ID` /
-`ALIYUN_ACCESS_KEY_SECRET`（凭据存储里的值优先）。
+`ALIYUN_ACCESS_KEY_SECRET`（凭据存储里的值优先；存储为空时整对使用环境变量，界面会标明「环境变量」来源。
+删除本机凭证不会清除进程环境变量，只要环境变量还在就仍会显示已配置）。
 
 ## FAQ：配置完了还是看不到余额？
 
@@ -148,11 +149,13 @@ AccessKey ID（只留前缀与后四位）、每次接口尝试的动作/版本/
 - `GET /api/dsh-aliyun-coupon/overview[?refresh=1]` — 余额汇总与券列表。
   返回 `outcome`：`unconfigured` / `coupons` / `empty` / `no_permission` / `error`。
   失败时附 `error`（code/message/httpStatus/requestId）、`guide`（中英双语修复引导，含链接和可选策略 JSON）、
-  `diagnostics`（脱敏纯文本）。成功结果缓存 60 秒，失败**不缓存**（补完权限点重试立即生效）。
+  `diagnostics`（脱敏纯文本）。成功结果按「掩码 AccessKeyId + 凭据指纹」缓存 60 秒，凭据变化立即失效；
+  失败**不缓存**（补完权限点重试立即生效）。`refresh=1` 有 5 秒最小间隔，并发查询合并为一次上游请求。
 - `POST /api/dsh-aliyun-coupon/credentials/test` — 只验证不保存；返回 `ok`、`source`、`fallback`、
   失败时的 `error`/`guide`、`attempts`、`diagnostics`。格式错误返回 400 + `validation.fields`。
-- `POST /api/dsh-aliyun-coupon/credentials` — 先验证再保存；除 Key 不存在/签名错误外都会写入凭据存储，
-  响应里的 `saved` 告诉前端是否已保存。
+- `POST /api/dsh-aliyun-coupon/credentials` — 先验证再保存；只有验证通过或「权限不足」（说明 Key 本身有效）
+  才写入凭据存储，网络错误/限流/上游 5xx/未知错误保留旧凭证并提示重试。两步写入失败会回滚并如实返回
+  `partial` / `rolledBack`；响应里的 `saved` 告诉前端是否已保存。
 - `DELETE /api/dsh-aliyun-coupon/credentials` — 删除本机凭证并清缓存。
 
 ## 目录结构
