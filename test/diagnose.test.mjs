@@ -18,6 +18,8 @@ test('错误码 → 类别映射覆盖需求要求的每一类', () => {
     ['InvalidAccessKeyId.Inactive', 'invalid_key'],
     ['Forbidden.AccessKeyDisabled', 'invalid_key'],
     ['SignatureDoesNotMatch', 'bad_signature'],
+    ['InvalidTimeStamp.Expired', 'clock_skew'],
+    ['RequestTimeTooSkewed', 'clock_skew'],
     ['NoPermission', 'permission'],
     ['Forbidden', 'permission'],
     ['Forbidden.RAM', 'permission'],
@@ -48,6 +50,30 @@ test('未知错误、仅凭 HTTP 状态与消息的兜底', () => {
   assert.equal(classifyApiError(null), 'unknown')
   assert.equal(classifyApiError({ code: 'BssError', message: 'The account has not activated the service.' }), 'not_activated')
   assert.equal(classifyApiError({ code: 'UnknownError', message: 'x' }), 'unknown')
+})
+
+test('时钟偏差：两个错误码都归到 clock_skew，引导提示校准本机时间', () => {
+  for (const code of ['InvalidTimeStamp.Expired', 'RequestTimeTooSkewed']) {
+    const guide = buildGuide({ code, message: code, httpStatus: 400 })
+    assert.equal(guide.kind, 'clock_skew')
+    assert.match(guide.zh.title + guide.zh.what, /时间|时钟/)
+    assert.match(guide.zh.steps.join(' '), /自动设置时间|同步/)
+    assert.match(guide.en.steps.join(' '), /automatic time|sync/i)
+  }
+})
+
+test('无 Code 的 HTTP 状态兜底：401/403 → permission，5xx → upstream（含合成的 HttpError）', () => {
+  for (const httpStatus of [401, 403]) {
+    assert.equal(classifyApiError({ httpStatus, message: 'gateway denied' }), 'permission', `无 Code ${httpStatus}`)
+    assert.equal(classifyApiError({ code: '', httpStatus }), 'permission', `空 Code ${httpStatus}`)
+    assert.equal(classifyApiError({ code: 'HttpError', httpStatus }), 'permission', `HttpError ${httpStatus}`)
+  }
+  for (const httpStatus of [500, 502, 503, 504]) {
+    assert.equal(classifyApiError({ httpStatus, message: 'gateway error' }), 'upstream', `无 Code ${httpStatus}`)
+    assert.equal(classifyApiError({ code: 'HttpError', httpStatus }), 'upstream', `HttpError ${httpStatus}`)
+  }
+  // 明确的业务错误码优先于状态码：403 的签名错误仍然是 bad_signature，而不是权限不足。
+  assert.equal(classifyApiError({ code: 'SignatureDoesNotMatch', httpStatus: 403 }), 'bad_signature')
 })
 
 test('每个类别都有中英文引导：标题、发生了什么、步骤、直达链接', () => {
