@@ -50,6 +50,7 @@ test('未知错误、仅凭 HTTP 状态与消息的兜底', () => {
   assert.equal(classifyApiError(null), 'unknown')
   assert.equal(classifyApiError({ code: 'BssError', message: 'The account has not activated the service.' }), 'not_activated')
   assert.equal(classifyApiError({ code: 'UnknownError', message: 'x' }), 'unknown')
+  assert.equal(classifyApiError({ code: 'ResponseTooLarge', message: '响应超限' }), 'upstream')
 })
 
 test('时钟偏差：两个错误码都归到 clock_skew，引导提示校准本机时间', () => {

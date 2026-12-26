@@ -26,7 +26,8 @@ test('宿主只有一处出网 fetch，固定发往 https://business.aliyuncs.co
 test('只读：调用的阿里云接口只有三个查询类 Action，没有任何写操作', () => {
   const actions = [...querySource.matchAll(/action: '([A-Za-z]+)'/g)].map(match => match[1])
   assert.deepEqual([...new Set(actions)].sort(), ['DescribeCoupon', 'QueryAccountBalance', 'QueryCashCoupons'])
-  assert.match(indexSource, /fetch\(url, \{ signal: AbortSignal\.timeout\(15_000\) \}\)/, '调用阿里云只使用默认 GET')
+  assert.match(indexSource, /fetch\(url, \{ signal: AbortSignal\.timeout\(15_000\), redirect: 'error' \}\)/, '调用阿里云只使用默认 GET，且不跟随重定向')
+  assert.match(indexSource, /MAX_RESPONSE_BYTES = 2 \* 1024 \* 1024/, '响应读取必须有明确的大小上限')
 })
 
 test('诊断与响应脱敏契约由 diagnose/routes 测试守护，README 明确警告不要用主账号 AccessKey', () => {

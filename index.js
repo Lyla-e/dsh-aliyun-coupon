@@ -18,6 +18,8 @@ const ROUTE_PREFIX = '/api/dsh-aliyun-coupon'
 const CACHE_TTL_MS = 60_000
 /** 强制刷新（?refresh=1）的最小间隔：期间重复点击直接返回上一次结果，不打上游。 */
 export const REFRESH_MIN_INTERVAL_MS = 5_000
+/** 单次阿里云响应最多读取 2 MiB：正常 JSON 远小于此值，超限按上游故障处理。 */
+export const MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 const PLUGIN_VERSION = (() => {
   try {
     return JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version || '0.0.0'
@@ -59,6 +61,47 @@ function signQuery(params, accessKeySecret) {
   return `${canonical}&Signature=${percentEncode(signature)}`
 }
 
+/**
+ * 读取响应体并设大小上限：先看 Content-Length，再在流式读取时按实际字节数累计。
+ * 不依赖 response.text() 把超大响应整体读进内存。
+ */
+async function readResponseText(response, action) {
+  const tooLarge = () => fail('ResponseTooLarge', `阿里云响应超过 ${MAX_RESPONSE_BYTES} 字节上限`, { httpStatus: response.status, api: action })
+  const declared = Number(response.headers?.get?.('content-length'))
+  if (Number.isFinite(declared) && declared > MAX_RESPONSE_BYTES) {
+    try { await response.body?.cancel?.() } catch {}
+    throw tooLarge()
+  }
+  if (!response.body || typeof response.body.getReader !== 'function') {
+    const text = await response.text()
+    if (Buffer.byteLength(text, 'utf8') > MAX_RESPONSE_BYTES) throw tooLarge()
+    return text
+  }
+  const reader = response.body.getReader()
+  const chunks = []
+  let total = 0
+  try {
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      if (!value) continue
+      total += value.byteLength
+      if (total > MAX_RESPONSE_BYTES) {
+        try { await reader.cancel() } catch {}
+        throw tooLarge()
+      }
+      chunks.push(Buffer.from(value))
+    }
+  } catch (error) {
+    if (error?.code === 'ResponseTooLarge') throw error
+    const timeout = error?.name === 'TimeoutError' || error?.name === 'AbortError'
+    throw fail(timeout ? 'TimeoutError' : 'NetworkError', `读取阿里云响应失败 ${API_HOST}：${error?.message || error}`, { httpStatus: response.status, api: action })
+  } finally {
+    try { reader.releaseLock() } catch {}
+  }
+  return Buffer.concat(chunks, total).toString('utf8')
+}
+
 /** 只向 business.aliyuncs.com 发起签名后的只读 GET；把阿里云的 Code/RequestId/HTTP 状态带回来。 */
 async function callApi(action, version, params, accessKeyId, accessKeySecret) {
   const all = {
@@ -75,12 +118,12 @@ async function callApi(action, version, params, accessKeyId, accessKeySecret) {
   const url = `https://${API_HOST}/?${signQuery(all, accessKeySecret)}`
   let response
   try {
-    response = await fetch(url, { signal: AbortSignal.timeout(15_000) })
+    response = await fetch(url, { signal: AbortSignal.timeout(15_000), redirect: 'error' })
   } catch (error) {
     const timeout = error?.name === 'TimeoutError' || error?.name === 'AbortError'
     throw fail(timeout ? 'TimeoutError' : 'NetworkError', `无法连接阿里云 ${API_HOST}：${error?.message || error}`, { api: action })
   }
-  const text = await response.text()
+  const text = await readResponseText(response, action)
   let body
   try {
     body = JSON.parse(text)

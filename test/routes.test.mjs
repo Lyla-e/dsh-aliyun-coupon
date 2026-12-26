@@ -6,7 +6,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { Readable } from 'node:stream'
-import { apply, inject } from '../index.js'
+import { apply, inject, MAX_RESPONSE_BYTES } from '../index.js'
 
 // 明显是占位值的测试夹具：分段拼接，避免被 GitHub 密钥扫描误判成真实凭据。
 const AK_ID = ['LTAI', '5t', 'Test', 'Only', '00000000'].join('')
@@ -65,10 +65,10 @@ function callRoute(handler, { method = 'GET', url = '/', body, headers = {}, rem
 function mockFetch(responder) {
   const original = globalThis.fetch
   const calls = []
-  globalThis.fetch = async url => {
+  globalThis.fetch = async (url, init) => {
     const parsed = new URL(String(url))
     const action = parsed.searchParams.get('Action')
-    calls.push({ action, version: parsed.searchParams.get('Version') })
+    calls.push({ action, version: parsed.searchParams.get('Version'), init })
     const reply = await responder(action, parsed, calls.length)
     if (reply instanceof Error) throw reply
     return new Response(JSON.stringify(reply.body), { status: reply.status ?? 200, headers: { 'Content-Type': 'application/json' } })
@@ -410,6 +410,35 @@ test('overview 并发请求合并为一次上游查询', async () => {
     }
     assert.equal(mock.calls.length, before + 1, '三个并发 overview 只能触发一轮上游请求')
   } finally { release(); mock.restore() }
+})
+
+test('callApi 禁止跟随重定向（redirect:error）', async () => {
+  const { routes } = makeCtx()
+  const mock = mockFetch(action => action === 'DescribeCoupon' ? { body: OK_COUPON } : { body: { Code: 'Success' } })
+  try {
+    const res = await callRoute(routes.get('/api/dsh-aliyun-coupon/credentials'), { method: 'POST', body: { accessKeyId: AK_ID, accessKeySecret: AK_SECRET } })
+    assert.equal(res.json.saved, true)
+    assert.equal(mock.calls.length >= 1, true)
+    for (const call of mock.calls) {
+      assert.equal(call.init?.redirect, 'error', '每次出网都必须禁止自动跟随重定向')
+    }
+  } finally { mock.restore() }
+})
+
+test('响应超过大小上限：返回 ResponseTooLarge，按上游故障处理且不落盘', async () => {
+  const { routes, store } = makeCtx()
+  const huge = { Code: 'Success', Data: [], Pad: 'x'.repeat(MAX_RESPONSE_BYTES + 1024) }
+  const mock = mockFetch(() => ({ body: huge }))
+  try {
+    const res = await callRoute(routes.get('/api/dsh-aliyun-coupon/credentials'), { method: 'POST', body: { accessKeyId: AK_ID, accessKeySecret: AK_SECRET } })
+    assert.equal(res.status, 200)
+    assert.equal(res.json.ok, false)
+    assert.equal(res.json.saved, false)
+    assert.equal(res.json.error.code, 'ResponseTooLarge')
+    assert.equal(res.json.retryable, true, '超限属于上游故障，应允许重试')
+    assert.equal(store.size, 0)
+    assert.equal(mock.calls.length, 2, 'DescribeCoupon 与 QueryCashCoupons 都在读取响应时被截停')
+  } finally { mock.restore() }
 })
 
 test('overview 透传分页信息：超过 50 张时全部返回并给出完整分页标记', async () => {
