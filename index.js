@@ -232,9 +232,12 @@ function credentialFingerprint(accessKeyId, accessKeySecret) {
 
 function invalidateOverviewState(state) {
   state.cache = null
+  state.cacheKey = null
   state.lastPayload = null
+  state.lastPayloadKey = null
   state.lastRefreshAt = 0
   state.inflight = null
+  state.credentialKey = null
   state.generation += 1
 }
 
@@ -248,15 +251,20 @@ async function buildOverview(ctx, state, force) {
     return { ok: true, configured: false, outcome: 'unconfigured', credentialSource: null, maskedAccessKeyId: null, fetchedAt: new Date().toISOString() }
   }
   const now = Date.now()
-  if (!force && state.cache && now - state.cacheAt < CACHE_TTL_MS) {
+  // 缓存键 = 掩码 ID + 凭据指纹：环境变量里的凭据被外部换掉时，下一次 overview 立即失效。
+  const cacheKey = `${maskedAccessKeyId}:${credentialFingerprint(accessKeyId, accessKeySecret)}`
+  if (state.credentialKey !== cacheKey) {
+    invalidateOverviewState(state)
+    state.credentialKey = cacheKey
+  }
+  if (!force && state.cache && state.cacheKey === cacheKey && now - state.cacheAt < CACHE_TTL_MS) {
     return { ...state.cache, cached: true }
   }
-  const key = credentialFingerprint(accessKeyId, accessKeySecret)
-  if (state.inflight && state.inflight.key === key) return state.inflight.promise
+  if (state.inflight && state.inflight.key === cacheKey) return state.inflight.promise
 
   // refresh=1 是用户手势，不是绕过限流的后门：间隔内的重复刷新直接复用上一次结果。
   const sinceRefresh = now - state.lastRefreshAt
-  if (force && state.lastRefreshAt > 0 && sinceRefresh < REFRESH_MIN_INTERVAL_MS && state.lastPayload) {
+  if (force && state.lastRefreshAt > 0 && sinceRefresh < REFRESH_MIN_INTERVAL_MS && state.lastPayload && state.lastPayloadKey === cacheKey) {
     return {
       ...state.lastPayload,
       cached: true,
@@ -335,15 +343,17 @@ async function buildOverview(ctx, state, force) {
         if (result.status === 'ok' || result.status === 'empty') {
           state.cache = payload
           state.cacheAt = now
+          state.cacheKey = cacheKey
         }
         state.lastPayload = payload
+        state.lastPayloadKey = cacheKey
       }
       return payload
     } finally {
       if (state.inflight === entry) state.inflight = null
     }
   })()
-  entry = { key, promise }
+  entry = { key: cacheKey, promise }
   state.inflight = entry
   return promise
 }
@@ -423,7 +433,7 @@ function validationFailure(res, check) {
 }
 
 export function apply(ctx) {
-  const state = { cache: null, cacheAt: 0, lastRefreshAt: 0, lastPayload: null, inflight: null, generation: 0 }
+  const state = { cache: null, cacheKey: null, cacheAt: 0, lastRefreshAt: 0, lastPayload: null, lastPayloadKey: null, inflight: null, credentialKey: null, generation: 0 }
 
   ctx.effect(() => {
     const disposers = []

@@ -147,6 +147,50 @@ test('环境变量整对兜底：不与存储混用；删除本机凭证后仍�
   })
 })
 
+test('缓存键带掩码 ID 与凭据指纹：环境变量凭据变更后缓存立即失效', async () => {
+  await withEnv({ ALIYUN_ACCESS_KEY_ID: ENV_ID, ALIYUN_ACCESS_KEY_SECRET: ENV_SECRET }, async () => {
+    const { routes } = makeCtx()
+    const ID2 = ['LTAI', '5t', 'Env', 'Two', '33333333'].join('')
+    const SECRET2 = ['Env', 'Two', 'NotReal', '3333333333333333'].join('')
+    const SECRET3 = ['Env', 'Only', 'Rotated', '9999999999999999'].join('')
+    let step = 1
+    const remainingByStep = { 1: 280, 2: 123, 3: 55 }
+    const mock = mockFetch(action => action === 'DescribeCoupon'
+      ? { body: { ...OK_COUPON, Data: [{ ...OK_COUPON.Data[0], RemainAmount: String(remainingByStep[step]) }] } }
+      : { body: { Code: 'Success' } })
+    try {
+      const first = await callRoute(routes.get('/api/dsh-aliyun-coupon/overview'), { url: '/api/dsh-aliyun-coupon/overview' })
+      assert.equal(first.json.cached, false)
+      assert.equal(first.json.maskedAccessKeyId, 'LTAI5t…2222')
+      assert.equal(first.json.summary.remaining, 280)
+      const before = mock.calls.length
+      const hit = await callRoute(routes.get('/api/dsh-aliyun-coupon/overview'), { url: '/api/dsh-aliyun-coupon/overview' })
+      assert.equal(hit.json.cached, true)
+      assert.equal(mock.calls.length, before)
+
+      // 换了 ID：缓存键里的掩码 ID 变化，立即重新查询。
+      step = 2
+      process.env.ALIYUN_ACCESS_KEY_ID = ID2
+      process.env.ALIYUN_ACCESS_KEY_SECRET = SECRET2
+      const second = await callRoute(routes.get('/api/dsh-aliyun-coupon/overview'), { url: '/api/dsh-aliyun-coupon/overview' })
+      assert.equal(second.json.cached, false)
+      assert.equal(second.json.maskedAccessKeyId, 'LTAI5t…3333')
+      assert.equal(second.json.summary.remaining, 123)
+      assert.equal(mock.calls.length, before + 1)
+
+      // 同一 ID 换了 Secret：掩码 ID 相同但凭据指纹不同，同样不能复用旧缓存。
+      step = 3
+      process.env.ALIYUN_ACCESS_KEY_ID = ENV_ID
+      process.env.ALIYUN_ACCESS_KEY_SECRET = SECRET3
+      const third = await callRoute(routes.get('/api/dsh-aliyun-coupon/overview'), { url: '/api/dsh-aliyun-coupon/overview' })
+      assert.equal(third.json.cached, false)
+      assert.equal(third.json.maskedAccessKeyId, 'LTAI5t…2222')
+      assert.equal(third.json.summary.remaining, 55)
+      assert.equal(mock.calls.length, before + 2)
+    } finally { mock.restore() }
+  })
+})
+
 test('存储凭证优先于环境变量，整对来自 store', async () => {
   await withEnv({ ALIYUN_ACCESS_KEY_ID: ENV_ID, ALIYUN_ACCESS_KEY_SECRET: ENV_SECRET }, async () => {
     const { routes } = makeCtx({ ALIYUN_ACCESS_KEY_ID: OLD_ID, ALIYUN_ACCESS_KEY_SECRET: OLD_SECRET })
