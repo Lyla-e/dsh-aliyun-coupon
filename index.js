@@ -92,15 +92,31 @@ async function callApi(action, version, params, accessKeyId, accessKeySecret) {
   return body
 }
 
-async function readCredential(ctx, ref) {
+async function resolveStored(ctx, ref) {
   try {
     const hit = await ctx.credentials.resolve(ref)
-    if (hit && typeof hit.value === 'string' && hit.value.trim()) return hit.value.trim()
+    return hit && typeof hit.value === 'string' ? hit.value.trim() : ''
   } catch {
-    // 凭据服务不可用时退回进程环境变量。
+    return ''
   }
-  const fromEnv = process.env[ref]
-  return typeof fromEnv === 'string' ? fromEnv.trim() : ''
+}
+
+/**
+ * 读取一对 AccessKey。ID 与 Secret 必须来自同一来源：本机凭据存储优先（两个槽都非空），
+ * 否则仅当两个环境变量都非空时整对使用环境变量；绝不把存储里的 ID 和环境里的 Secret 拼在一起。
+ */
+async function readCredentialPair(ctx) {
+  const storedId = await resolveStored(ctx, CREDENTIAL_ID)
+  const storedSecret = await resolveStored(ctx, CREDENTIAL_SECRET)
+  if (storedId && storedSecret) {
+    return { accessKeyId: storedId, accessKeySecret: storedSecret, credentialSource: 'store' }
+  }
+  const envId = typeof process.env[CREDENTIAL_ID] === 'string' ? process.env[CREDENTIAL_ID].trim() : ''
+  const envSecret = typeof process.env[CREDENTIAL_SECRET] === 'string' ? process.env[CREDENTIAL_SECRET].trim() : ''
+  if (envId && envSecret) {
+    return { accessKeyId: envId, accessKeySecret: envSecret, credentialSource: 'env' }
+  }
+  return null
 }
 
 async function readStoredCredential(ctx, ref) {
@@ -141,7 +157,7 @@ function credentialOperationError(code, error, accessKeyId, accessKeySecret, pre
   return sanitizeError({ code, message: String(error?.message || error || code) }, accessKeyId, accessKeySecret, previous)
 }
 
-function failurePayload({ accessKeyId, accessKeySecret, maskedAccessKeyId, error, attempts, outcome, fetchedAt, source = null, emptyCheck = null }) {
+function failurePayload({ accessKeyId, accessKeySecret, credentialSource, maskedAccessKeyId, error, attempts, outcome, fetchedAt, source = null, emptyCheck = null }) {
   const safeError = sanitizeError(error, accessKeyId, accessKeySecret)
   const safeAttempts = (attempts || []).map(attempt => attempt.ok ? attempt : { ...attempt, error: sanitizeError(attempt.error, accessKeyId, accessKeySecret) })
   const diagnostics = buildDiagnostics({
@@ -154,15 +170,17 @@ function failurePayload({ accessKeyId, accessKeySecret, maskedAccessKeyId, error
     source,
     emptyCheck,
   })
-  return { ok: false, configured: true, outcome: outcome || 'error', maskedAccessKeyId, fetchedAt, error: safeError, guide: buildGuide(safeError), diagnostics }
+  return { ok: false, configured: true, outcome: outcome || 'error', credentialSource, maskedAccessKeyId, fetchedAt, error: safeError, guide: buildGuide(safeError), diagnostics }
 }
 
 async function buildOverview(ctx, state, force) {
-  const accessKeyId = await readCredential(ctx, CREDENTIAL_ID)
-  const accessKeySecret = await readCredential(ctx, CREDENTIAL_SECRET)
+  const pair = await readCredentialPair(ctx)
+  const accessKeyId = pair?.accessKeyId || ''
+  const accessKeySecret = pair?.accessKeySecret || ''
+  const credentialSource = pair?.credentialSource || null
   const maskedAccessKeyId = maskAccessKeyId(accessKeyId)
   if (!accessKeyId || !accessKeySecret) {
-    return { ok: true, configured: false, outcome: 'unconfigured', maskedAccessKeyId: null, fetchedAt: new Date().toISOString() }
+    return { ok: true, configured: false, outcome: 'unconfigured', credentialSource: null, maskedAccessKeyId: null, fetchedAt: new Date().toISOString() }
   }
   const now = Date.now()
   if (!force && state.cache && now - state.cacheAt < CACHE_TTL_MS) {
@@ -180,6 +198,7 @@ async function buildOverview(ctx, state, force) {
       ok: true,
       configured: true,
       outcome: 'coupons',
+      credentialSource,
       maskedAccessKeyId,
       source: result.source,
       fetchedAt,
@@ -197,6 +216,7 @@ async function buildOverview(ctx, state, force) {
       ok: true,
       configured: true,
       outcome: 'empty',
+      credentialSource,
       maskedAccessKeyId,
       source: result.source,
       fetchedAt,
@@ -224,6 +244,7 @@ async function buildOverview(ctx, state, force) {
   return failurePayload({
     accessKeyId,
     accessKeySecret,
+    credentialSource,
     maskedAccessKeyId,
     error: result.error,
     attempts: result.attempts,
@@ -358,9 +379,11 @@ export function apply(ctx) {
           const oldId = await readStoredCredential(ctx, CREDENTIAL_ID)
           const oldSecret = await readStoredCredential(ctx, CREDENTIAL_SECRET)
           if (!oldId.ok || !oldSecret.ok) {
+            const remaining = await readCredentialPair(ctx)
             return json(res, 500, {
               ok: false,
-              configured: Boolean(await readCredential(ctx, CREDENTIAL_ID)) && Boolean(await readCredential(ctx, CREDENTIAL_SECRET)),
+              configured: Boolean(remaining),
+              credentialSource: remaining?.credentialSource || null,
               partial: false,
               rolledBack: false,
               error: credentialOperationError('CredentialDeleteFailed', '无法读取现有凭据，未执行删除', '', '', { accessKeyId: oldId.value, accessKeySecret: oldSecret.value }),
@@ -383,15 +406,23 @@ export function apply(ctx) {
             const message = rolledBack
               ? `凭据删除失败，已恢复原有凭据：${deleteError?.message || deleteError}`
               : `凭据删除失败，且自动回滚未完成，凭据可能处于部分状态，请重试删除：${deleteError?.message || deleteError}`
+            const remaining = await readCredentialPair(ctx)
             return json(res, 500, {
               ok: false,
-              configured: Boolean(await readCredential(ctx, CREDENTIAL_ID)) && Boolean(await readCredential(ctx, CREDENTIAL_SECRET)),
+              configured: Boolean(remaining),
+              credentialSource: remaining?.credentialSource || null,
               partial: !rolledBack,
               rolledBack,
               error: credentialOperationError('CredentialDeleteFailed', message, '', '', previous),
             })
           }
-          return json(res, 200, { ok: true, configured: false, maskedAccessKeyId: null })
+          const remaining = await readCredentialPair(ctx)
+          return json(res, 200, {
+            ok: true,
+            configured: Boolean(remaining),
+            credentialSource: remaining?.credentialSource || null,
+            maskedAccessKeyId: remaining ? maskAccessKeyId(remaining.accessKeyId) : null,
+          })
         }
         if (req.method !== 'POST') return json(res, 405, { ok: false, error: { code: 'MethodNotAllowed', message: '只支持 POST / DELETE' } })
         const parsed = await readJsonBody(req, res)
@@ -447,7 +478,7 @@ export function apply(ctx) {
             error: credentialOperationError('CredentialWriteFailed', message, accessKeyId, accessKeySecret, previous),
           })
         }
-        const saved = { ...verify, ok: verify.ok, saved: true, configured: true, maskedAccessKeyId: maskAccessKeyId(accessKeyId), testedAt: new Date().toISOString() }
+        const saved = { ...verify, ok: verify.ok, saved: true, configured: true, credentialSource: 'store', maskedAccessKeyId: maskAccessKeyId(accessKeyId), testedAt: new Date().toISOString() }
         json(res, 200, saved)
       },
     }))

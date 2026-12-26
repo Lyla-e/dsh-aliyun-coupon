@@ -32,6 +32,7 @@ window.__ModuleLoader__.load({
       source: '数据源',
       cached: '（缓存）',
       credential: 'AccessKey',
+      envSourceNotice: '当前使用的是进程环境变量 ALIYUN_ACCESS_KEY_ID / ALIYUN_ACCESS_KEY_SECRET；删除本机保存的凭据不会移除它们。',
       settings: '更换凭证',
       hideSettings: '收起',
       consoleLink: '在阿里云控制台查看卡券',
@@ -129,6 +130,7 @@ window.__ModuleLoader__.load({
       source: 'Source',
       cached: '(cached)',
       credential: 'AccessKey',
+      envSourceNotice: 'Currently using the process environment variables ALIYUN_ACCESS_KEY_ID / ALIYUN_ACCESS_KEY_SECRET. Removing saved credentials will not remove them.',
       settings: 'Change credentials',
       hideSettings: 'Hide',
       consoleLink: 'Open the coupon page in the Alibaba Cloud console',
@@ -269,6 +271,7 @@ body[data-ds-dark-theme] .alyc-page{
   background:var(--dsw-alias-bg-layer-1);padding:18px 20px;margin-top:18px;display:flex;flex-direction:column;gap:10px}
 .alyc-notice--error{border-color:var(--alyc-err-border)}
 .alyc-notice--ok{border-color:var(--alyc-ok-border)}
+.alyc-notice--env{margin-top:12px;padding:10px 14px}
 .alyc-noticeTitle{margin:0;font-size:15px;font-weight:600}
 .alyc-notice p{margin:0;font-size:13px;color:var(--dsw-alias-label-secondary)}
 .alyc-okTitle{margin:0;font-size:14px;font-weight:600;color:var(--alyc-ok-text)}
@@ -868,6 +871,9 @@ body[data-ds-dark-theme] .alyc-page{
         data.source ? h('span', {}, `${t('source')} ${data.source}${data.cached ? t('cached') : ''}`) : null,
         h('a', { className: 'alyc-link', href: CONSOLE_COUPONS, target: '_blank', rel: 'noreferrer' }, t('consoleLink')),
       ) : null
+      const envNotice = data && configured && data.credentialSource === 'env'
+        ? h('div', { className: 'alyc-notice alyc-notice--env', role: 'status' }, h('p', {}, t('envSourceNotice')))
+        : null
 
       return h(React.Fragment, null,
         h('style', { dangerouslySetInnerHTML: { __html: CSS } }),
@@ -888,6 +894,7 @@ body[data-ds-dark-theme] .alyc-page{
             ),
           ),
           metaLine,
+          envNotice,
           loading && !data ? h('div', { className: 'alyc-notice' }, h('p', {}, t('loadingText'))) : null,
           loadError ? h('div', { className: 'alyc-notice alyc-notice--error', role: 'alert' },
             h('div', { className: 'alyc-error' }, loadError),

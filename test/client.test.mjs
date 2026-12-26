@@ -121,3 +121,10 @@ test('连接成功提示明确告诉用户点「测试并保存」完成保存',
   assert.match(source, /testPass: '连接成功，请点「测试并保存」按钮完成保存'/)
   assert.match(source, /testPass: 'Connection successful — click "Test and save" to finish saving'/)
 })
+
+test('环境变量兜底在界面明示，提示删除本机凭证不会移除环境变量', () => {
+  assert.match(source, /envSourceNotice: '当前使用的是进程环境变量 ALIYUN_ACCESS_KEY_ID \/ ALIYUN_ACCESS_KEY_SECRET；删除本机保存的凭据不会移除它们。'/)
+  assert.match(source, /data\.credentialSource === 'env'/)
+  assert.match(source, /t\('envSourceNotice'\)/)
+  assert.match(source, /ALIYUN_ACCESS_KEY_ID \/ ALIYUN_ACCESS_KEY_SECRET\. Removing saved credentials will not remove them\./)
+})

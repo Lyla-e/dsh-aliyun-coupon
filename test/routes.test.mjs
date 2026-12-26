@@ -82,6 +82,25 @@ const OK_COUPON = {
 }
 const FORBIDDEN = { status: 403, body: { Code: 'Forbidden.RAM', Message: `User not authorized ${AK_ID} / ${AK_SECRET}`, RequestId: 'REQ-PERM' } }
 const NOT_FOUND = { status: 404, body: { Code: 'InvalidAccessKeyId.NotFound', Message: 'Specified access key is not found.', RequestId: 'REQ-NF' } }
+const ENV_ID = ['LTAI', '5t', 'Env', 'Only', '22222222'].join('')
+const ENV_SECRET = ['Env', 'Only', 'NotReal', '2222222222222222'].join('')
+
+async function withEnv(overrides, fn) {
+  const saved = {}
+  for (const key of Object.keys(overrides)) {
+    saved[key] = process.env[key]
+    if (overrides[key] === undefined) delete process.env[key]
+    else process.env[key] = overrides[key]
+  }
+  try {
+    return await fn()
+  } finally {
+    for (const key of Object.keys(saved)) {
+      if (saved[key] === undefined) delete process.env[key]
+      else process.env[key] = saved[key]
+    }
+  }
+}
 
 test('未配置时 overview 返回 unconfigured，且不请求阿里云', async () => {
   assert.ok(inject.includes('webServer') && inject.includes('credentials'))
@@ -95,6 +114,66 @@ test('未配置时 overview 返回 unconfigured，且不请求阿里云', async 
     assert.equal(res.json.outcome, 'unconfigured')
     assert.equal(mock.calls.length, 0)
   } finally { mock.restore() }
+})
+
+test('环境变量整对兜底：不与存储混用；删除本机凭证后仍显示 env 来源', async () => {
+  await withEnv({ ALIYUN_ACCESS_KEY_ID: ENV_ID, ALIYUN_ACCESS_KEY_SECRET: ENV_SECRET }, async () => {
+    // 存储里只有孤立的 ID：不能拿它配环境变量的 Secret，应整对使用环境变量。
+    const { routes, store } = makeCtx({ ALIYUN_ACCESS_KEY_ID: OLD_ID })
+    const usedIds = []
+    const mock = mockFetch((action, parsed) => {
+      usedIds.push(parsed.searchParams.get('AccessKeyId'))
+      return action === 'DescribeCoupon' ? { body: OK_COUPON } : { body: { Code: 'Success' } }
+    })
+    try {
+      const overview = await callRoute(routes.get('/api/dsh-aliyun-coupon/overview'), { url: '/api/dsh-aliyun-coupon/overview' })
+      assert.equal(overview.json.outcome, 'coupons')
+      assert.equal(overview.json.credentialSource, 'env')
+      assert.ok(usedIds.length > 0 && usedIds.every(id => id === ENV_ID))
+      assert.ok(!usedIds.includes(OLD_ID))
+
+      const removed = await callRoute(routes.get('/api/dsh-aliyun-coupon/credentials'), { method: 'DELETE' })
+      assert.equal(removed.json.ok, true)
+      assert.equal(removed.json.configured, true)
+      assert.equal(removed.json.credentialSource, 'env')
+      assert.equal(removed.json.maskedAccessKeyId, 'LTAI5t…2222')
+      assert.equal(store.size, 0)
+
+      const after = await callRoute(routes.get('/api/dsh-aliyun-coupon/overview'), { url: '/api/dsh-aliyun-coupon/overview' })
+      assert.equal(after.json.configured, true)
+      assert.equal(after.json.credentialSource, 'env')
+      assert.equal(after.json.outcome, 'coupons')
+    } finally { mock.restore() }
+  })
+})
+
+test('存储凭证优先于环境变量，整对来自 store', async () => {
+  await withEnv({ ALIYUN_ACCESS_KEY_ID: ENV_ID, ALIYUN_ACCESS_KEY_SECRET: ENV_SECRET }, async () => {
+    const { routes } = makeCtx({ ALIYUN_ACCESS_KEY_ID: OLD_ID, ALIYUN_ACCESS_KEY_SECRET: OLD_SECRET })
+    const usedIds = []
+    const mock = mockFetch((action, parsed) => {
+      usedIds.push(parsed.searchParams.get('AccessKeyId'))
+      return action === 'DescribeCoupon' ? { body: OK_COUPON } : { body: { Code: 'Success' } }
+    })
+    try {
+      const overview = await callRoute(routes.get('/api/dsh-aliyun-coupon/overview'), { url: '/api/dsh-aliyun-coupon/overview' })
+      assert.equal(overview.json.credentialSource, 'store')
+      assert.ok(usedIds.length > 0 && usedIds.every(id => id === OLD_ID))
+    } finally { mock.restore() }
+  })
+})
+
+test('存储与环境各只有一半时不拼成一对：视为未配置', async () => {
+  await withEnv({ ALIYUN_ACCESS_KEY_ID: ENV_ID, ALIYUN_ACCESS_KEY_SECRET: undefined }, async () => {
+    const { routes } = makeCtx({ ALIYUN_ACCESS_KEY_SECRET: OLD_SECRET })
+    const mock = mockFetch(() => { throw new Error('should not fetch') })
+    try {
+      const overview = await callRoute(routes.get('/api/dsh-aliyun-coupon/overview'), { url: '/api/dsh-aliyun-coupon/overview' })
+      assert.equal(overview.json.configured, false)
+      assert.equal(overview.json.outcome, 'unconfigured')
+      assert.equal(mock.calls.length, 0)
+    } finally { mock.restore() }
+  })
 })
 
 test('状态变更接口拒绝跨站 / 非本机来源', async () => {
