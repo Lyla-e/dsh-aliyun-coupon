@@ -134,3 +134,12 @@ test('保存遇到临时错误且保留旧凭据时，引导标题提示稍后�
   assert.match(source, /guideEyebrowKept: '连接未通过，新凭据未保存；原有凭据保持不变'/)
   assert.match(source, /result\.keptExisting \? \(result\.retryable \? t\('guideEyebrowRetryKept'\) : t\('guideEyebrowKept'\)\) : t\('guideEyebrowFailed'\)/)
 })
+
+test('分页不完整时界面显示数据不完整警告与已加载数量', () => {
+  assert.match(source, /paginationIncomplete: '数据不完整：只加载了部分代金券，下方余额合计不是全部余额，请稍后刷新重试。'/)
+  assert.match(source, /paginationIncomplete: 'Incomplete data: only some coupons were loaded\. The totals below are not your full balance — refresh again later\.'/)
+  assert.match(source, /pagination\.complete === false/)
+  assert.match(source, /pagination\.loadedCount/)
+  assert.match(source, /paginationNotice/)
+  assert.match(cssRule('.alyc-notice--warn'), /border-color:var\(--alyc-warn-border\)/)
+})

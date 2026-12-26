@@ -107,6 +107,82 @@ test('DescribeCoupon 有数据：成功，不再调用旧接口', async () => {
   assert.equal(api.calls[0].accessKeyId, ID)
 })
 
+test('DescribeCoupon 按 TotalCount 翻页取全，不再截断在第一页 50 张', async () => {
+  const all = Array.from({ length: 120 }, (_, index) => describeItem({
+    CouponNo: `PAGE${String(index).padStart(4, '0')}ABCDEF`,
+    RemainAmount: '1',
+    Amount: '2',
+  }))
+  const api = mockApi({
+    DescribeCoupon: ({ params }) => {
+      assert.equal(params.PageSize, 50)
+      const start = (params.CurrentPage - 1) * 50
+      return { Data: all.slice(start, start + 50), TotalCount: all.length, PageSize: 50 }
+    },
+  })
+  const result = await queryCoupons(ID, SECRET, api.fn)
+  assert.equal(result.status, 'ok')
+  assert.equal(result.source, 'DescribeCoupon')
+  assert.equal(result.coupons.length, 120)
+  assert.equal(result.pagination.loadedCount, 120)
+  assert.equal(result.pagination.totalCount, 120)
+  assert.equal(result.pagination.pagesFetched, 3)
+  assert.equal(result.pagination.complete, true)
+  assert.equal(result.pagination.truncated, false)
+  assert.deepEqual(api.calls.map(call => call.params.CurrentPage), [1, 2, 3])
+  assert.ok(api.calls.every(call => call.action === 'DescribeCoupon'))
+})
+
+test('DescribeCoupon 后续页失败：保留已取到的券，但明确标记数据不完整并带失败原因', async () => {
+  const firstPage = Array.from({ length: 50 }, (_, index) => describeItem({ CouponNo: `FAIL${String(index).padStart(4, '0')}ABCDEF` }))
+  const api = mockApi({
+    DescribeCoupon: ({ params }) => {
+      if (params.CurrentPage === 1) return { Data: firstPage, TotalCount: 120 }
+      throw new MockApiError('Throttling.User', 'slow down')
+    },
+  })
+  const result = await queryCoupons(ID, SECRET, api.fn)
+  assert.equal(result.status, 'ok')
+  assert.equal(result.coupons.length, 50)
+  assert.equal(result.pagination.complete, false)
+  assert.equal(result.pagination.pagesFetched, 1)
+  assert.equal(result.pagination.totalCount, 120)
+  assert.equal(result.pagination.error.code, 'Throttling.User')
+  assert.equal(result.pagination.truncated, false)
+  assert.ok(!api.calls.some(call => call.action === 'QueryCashCoupons'), '已取到部分新接口数据时不应回退旧接口')
+})
+
+test('DescribeCoupon 声称还有更多但返回短页/空页：标记不完整，不谎报完整', async () => {
+  const api = mockApi({
+    DescribeCoupon: ({ params }) => params.CurrentPage === 1
+      ? { Data: Array.from({ length: 10 }, (_, index) => describeItem({ CouponNo: `SHORT${String(index).padStart(3, '0')}ABCDEF` })), TotalCount: 100 }
+      : { Data: [], TotalCount: 100 },
+  })
+  const result = await queryCoupons(ID, SECRET, api.fn)
+  assert.equal(result.status, 'ok')
+  assert.equal(result.coupons.length, 10)
+  assert.equal(result.pagination.complete, false)
+  assert.equal(result.pagination.truncated, true)
+  assert.equal(result.pagination.totalCount, 100)
+  assert.deepEqual(api.calls.map(call => call.params.CurrentPage), [1])
+})
+
+test('DescribeCoupon 达到安全翻页上限：明确标记截断而非无限请求', async () => {
+  const api = mockApi({
+    DescribeCoupon: ({ params }) => ({
+      Data: Array.from({ length: 50 }, (_, index) => describeItem({ CouponNo: `CAP${params.CurrentPage}-${index}-ABCDEF` })),
+      TotalCount: 99999,
+    }),
+  })
+  const result = await queryCoupons(ID, SECRET, api.fn)
+  assert.equal(result.status, 'ok')
+  assert.equal(result.coupons.length, 5000)
+  assert.equal(result.pagination.pagesFetched, 100)
+  assert.equal(result.pagination.complete, false)
+  assert.equal(result.pagination.truncated, true)
+  assert.equal(api.calls.length, 100)
+})
+
 test('DescribeCoupon 为空时回退 QueryCashCoupons，旧接口有数据则成功', async () => {
   const api = mockApi({
     DescribeCoupon: describeBody([]),

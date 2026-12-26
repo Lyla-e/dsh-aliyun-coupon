@@ -33,6 +33,7 @@ window.__ModuleLoader__.load({
       cached: '（缓存）',
       credential: 'AccessKey',
       envSourceNotice: '当前使用的是进程环境变量 ALIYUN_ACCESS_KEY_ID / ALIYUN_ACCESS_KEY_SECRET；删除本机保存的凭据不会移除它们。',
+      paginationIncomplete: '数据不完整：只加载了部分代金券，下方余额合计不是全部余额，请稍后刷新重试。',
       settings: '更换凭证',
       hideSettings: '收起',
       consoleLink: '在阿里云控制台查看卡券',
@@ -133,6 +134,7 @@ window.__ModuleLoader__.load({
       cached: '(cached)',
       credential: 'AccessKey',
       envSourceNotice: 'Currently using the process environment variables ALIYUN_ACCESS_KEY_ID / ALIYUN_ACCESS_KEY_SECRET. Removing saved credentials will not remove them.',
+      paginationIncomplete: 'Incomplete data: only some coupons were loaded. The totals below are not your full balance — refresh again later.',
       settings: 'Change credentials',
       hideSettings: 'Hide',
       consoleLink: 'Open the coupon page in the Alibaba Cloud console',
@@ -276,6 +278,8 @@ body[data-ds-dark-theme] .alyc-page{
 .alyc-notice--error{border-color:var(--alyc-err-border)}
 .alyc-notice--ok{border-color:var(--alyc-ok-border)}
 .alyc-notice--env{margin-top:12px;padding:10px 14px}
+.alyc-notice--warn{border-color:var(--alyc-warn-border);background:var(--alyc-warn-bg)}
+.alyc-notice--warn p{color:var(--alyc-warn-text)}
 .alyc-noticeTitle{margin:0;font-size:15px;font-weight:600}
 .alyc-notice p{margin:0;font-size:13px;color:var(--dsw-alias-label-secondary)}
 .alyc-okTitle{margin:0;font-size:14px;font-weight:600;color:var(--alyc-ok-text)}
@@ -880,6 +884,11 @@ body[data-ds-dark-theme] .alyc-page{
       const envNotice = data && configured && data.credentialSource === 'env'
         ? h('div', { className: 'alyc-notice alyc-notice--env', role: 'status' }, h('p', {}, t('envSourceNotice')))
         : null
+      const pagination = data && data.pagination ? data.pagination : null
+      const paginationNotice = outcome === 'coupons' && pagination && pagination.complete === false
+        ? h('div', { className: 'alyc-notice alyc-notice--warn', role: 'status' },
+          h('p', {}, `${t('paginationIncomplete')} (${pagination.loadedCount}${pagination.totalCount != null ? ` / ${pagination.totalCount}` : ''})`))
+        : null
 
       return h(React.Fragment, null,
         h('style', { dangerouslySetInnerHTML: { __html: CSS } }),
@@ -901,6 +910,7 @@ body[data-ds-dark-theme] .alyc-page{
           ),
           metaLine,
           envNotice,
+          paginationNotice,
           loading && !data ? h('div', { className: 'alyc-notice' }, h('p', {}, t('loadingText'))) : null,
           loadError ? h('div', { className: 'alyc-notice alyc-notice--error', role: 'alert' },
             h('div', { className: 'alyc-error' }, loadError),

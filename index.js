@@ -205,6 +205,7 @@ async function buildOverview(ctx, state, force) {
       cached: false,
       summary: summarize(coupons),
       coupons,
+      pagination: result.pagination || null,
     }
     state.cache = payload
     state.cacheAt = now

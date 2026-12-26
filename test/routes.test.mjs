@@ -348,6 +348,30 @@ test('保存成功：查询、缓存命中、强制刷新、删除', async () =>
   } finally { mock.restore() }
 })
 
+test('overview 透传分页信息：超过 50 张时全部返回并给出完整分页标记', async () => {
+  const { routes } = makeCtx()
+  const all = Array.from({ length: 60 }, (_, index) => ({
+    CouponNo: `ROUTE${String(index).padStart(3, '0')}ABCDEF`,
+    CouponTypeName: '满减券', Amount: '10', RemainAmount: '1', Status: 'Available', Currency: 'CNY',
+  }))
+  const mock = mockFetch((action, parsed) => {
+    if (action !== 'DescribeCoupon') return { body: { Code: 'Success' } }
+    const page = Number(parsed.searchParams.get('CurrentPage'))
+    return { body: { Code: 'Success', Data: all.slice((page - 1) * 50, page * 50), TotalCount: all.length, PageSize: 50 } }
+  })
+  try {
+    await callRoute(routes.get('/api/dsh-aliyun-coupon/credentials'), { method: 'POST', body: { accessKeyId: AK_ID, accessKeySecret: AK_SECRET } })
+    const overview = await callRoute(routes.get('/api/dsh-aliyun-coupon/overview'), { url: '/api/dsh-aliyun-coupon/overview' })
+    assert.equal(overview.json.outcome, 'coupons')
+    assert.equal(overview.json.coupons.length, 60)
+    assert.equal(overview.json.summary.remaining, 60)
+    assert.equal(overview.json.pagination.loadedCount, 60)
+    assert.equal(overview.json.pagination.totalCount, 60)
+    assert.equal(overview.json.pagination.complete, true)
+    assert.equal(overview.json.pagination.pagesFetched, 2)
+  } finally { mock.restore() }
+})
+
 const OLD_ID = AK_ID
 const OLD_SECRET = AK_SECRET
 const NEW_ID = ['LTAI', '5t', 'Test', 'Only', '11111111'].join('')
