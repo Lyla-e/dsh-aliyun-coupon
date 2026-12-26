@@ -37,3 +37,10 @@ test('诊断与响应脱敏契约由 diagnose/routes 测试守护，README 明�
   assert.match(readme, /## FAQ：配置完了还是看不到余额？/)
   assert.match(readme, /待补截图/)
 })
+
+test('路由级 InternalError 统一走 sanitizeError，不直接拼接原始 error.message', () => {
+  assert.equal((indexSource.match(/code: 'InternalError'/g) || []).length, 1, 'InternalError 只应在统一脱敏入口里构造')
+  assert.match(indexSource, /function internalError\(error[\s\S]*?sanitizeError\(/)
+  assert.equal((indexSource.match(/internalError\(error/g) || []).length >= 3, true, 'overview / credentials/test / credentials 的 catch 都要走统一入口')
+  assert.match(querySource, /toErrorInfo\(error, spec\.action, \{ accessKeyId, accessKeySecret \}\)/)
+})

@@ -8,6 +8,7 @@ import {
   pickPrimaryError,
   queryCoupons,
   summarize,
+  toErrorInfo,
   verifyCredentials,
 } from '../lib/query.js'
 
@@ -442,4 +443,38 @@ test('测试连接：两个券接口都成功为空 + 探针成功 → ok 且 em
   assert.equal(result.guide, undefined)
   assert.equal(result.attempts.length, 3)
   assert.match(result.diagnostics, /空列表校验: QueryAccountBalance 探针调用成功/)
+})
+
+test('toErrorInfo 先脱敏再截断：跨越 300 字符边界的 Secret 前缀不会泄漏', () => {
+  const error = new MockApiError('Throttling', `${'x'.repeat(296)}${SECRET} tail`)
+  const info = toErrorInfo(error, 'DescribeCoupon', { accessKeyId: ID, accessKeySecret: SECRET })
+  assert.equal(info.code, 'Throttling')
+  assert.equal(info.api, 'DescribeCoupon')
+  assert.equal(info.message.length, 300)
+  assert.ok(!info.message.includes(SECRET.slice(0, 8)), '截断后不应残留 Secret 前缀')
+  assert.ok(info.message.startsWith(`${'x'.repeat(296)}[red`), '应先替换成 [redacted] 再截断')
+})
+
+test('查询与测试连接的失败出口：跨边界的新旧密钥都不会留下前缀', async () => {
+  const api = mockApi({
+    DescribeCoupon: new MockApiError('Throttling', `${'a'.repeat(292)}${SECRET} tail`),
+    QueryCashCoupons: new MockApiError('Throttling', `${'b'.repeat(292)}${ID} tail`),
+    QueryAccountBalance: { Code: 'Success', Data: { AvailableBalance: '0.00' } },
+  })
+  const overview = await queryCoupons(ID, SECRET, api.fn)
+  assert.equal(overview.status, 'error')
+  assert.equal(overview.error.message.length <= 300, true)
+  const serialized = JSON.stringify(overview)
+  assert.ok(!serialized.includes(SECRET.slice(0, 8)), '汇总错误/诊断不应包含 Secret 前缀')
+  assert.ok(!serialized.includes(ID.slice(0, 10)), '汇总错误/诊断不应包含截断后的 AccessKey ID 前缀')
+
+  const api2 = mockApi({
+    DescribeCoupon: new MockApiError('Throttling', `${'c'.repeat(292)}${SECRET}`),
+    QueryCashCoupons: new MockApiError('Throttling', `${'d'.repeat(292)}${ID}`),
+  })
+  const verify = await verifyCredentials(ID, SECRET, api2.fn, { version: '9.9.9' })
+  assert.equal(verify.ok, false)
+  const verifyText = JSON.stringify(verify)
+  assert.ok(!verifyText.includes(SECRET.slice(0, 8)))
+  assert.ok(!verifyText.includes(ID.slice(0, 10)))
 })

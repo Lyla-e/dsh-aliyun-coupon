@@ -522,3 +522,25 @@ test('一个券接口成功为空、另一个被拒：overview 优先 empty 三�
     assert.deepEqual(mock.calls.map(call => call.action), ['DescribeCoupon', 'QueryCashCoupons', 'QueryAccountBalance', 'DescribeCoupon', 'QueryCashCoupons', 'QueryAccountBalance'])
   } finally { mock.restore() }
 })
+
+test('保存第二步失败的 CredentialWriteFailed：先脱敏再截断，跨边界的新 Secret 不泄漏', async () => {
+  const longPrefix = 'x'.repeat(275)
+  const { routes, store } = makeCtx({ ALIYUN_ACCESS_KEY_ID: OLD_ID, ALIYUN_ACCESS_KEY_SECRET: OLD_SECRET }, {
+    failSet: (ref, value) => ref === 'ALIYUN_ACCESS_KEY_SECRET' && value === NEW_SECRET,
+    failSetMessage: `${longPrefix}${NEW_SECRET} / ${OLD_SECRET}`,
+  })
+  const mock = mockFetch(action => action === 'DescribeCoupon' ? { body: OK_COUPON } : { body: { Code: 'Success' } })
+  try {
+    const res = await callRoute(routes.get('/api/dsh-aliyun-coupon/credentials'), { method: 'POST', body: { accessKeyId: NEW_ID, accessKeySecret: NEW_SECRET } })
+    assert.equal(res.status, 500)
+    assert.equal(res.json.error.code, 'CredentialWriteFailed')
+    assert.ok(res.json.error.message.length <= 300)
+    assert.ok(res.json.error.message.includes(`${longPrefix}[red`), '应先替换完整 Secret 再截断')
+    assert.ok(!res.json.error.message.includes(NEW_SECRET.slice(0, 8)))
+    assert.ok(!res.json.error.message.includes(OLD_SECRET.slice(0, 8)))
+    assert.ok(!JSON.stringify(res.json).includes(NEW_SECRET.slice(0, 8)))
+    assert.ok(!JSON.stringify(res.json).includes(OLD_SECRET.slice(0, 8)))
+    assert.equal(store.get('ALIYUN_ACCESS_KEY_ID'), OLD_ID)
+    assert.equal(store.get('ALIYUN_ACCESS_KEY_SECRET'), OLD_SECRET)
+  } finally { mock.restore() }
+})

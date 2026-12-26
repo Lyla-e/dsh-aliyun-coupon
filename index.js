@@ -139,8 +139,12 @@ async function restoreCredential(ctx, ref, oldValue) {
   }
 }
 
-function sanitizeError(error, accessKeyId, accessKeySecret, previous = null) {
-  const source = error || {}
+/**
+ * 所有对外错误出口的唯一脱敏入口：先把完整消息里的新旧密钥全部替换掉，再截断，
+ * 避免密钥恰好跨过截断边界时留下前缀。支持 Error、普通对象和字符串。
+ */
+export function sanitizeError(error, accessKeyId, accessKeySecret, previous = null) {
+  const source = error && typeof error === 'object' ? error : { message: String(error ?? '') }
   let raw = String(source.message ?? '')
   if (previous && (previous.accessKeyId || previous.accessKeySecret)) raw = redactSensitive(raw, previous)
   const out = {
@@ -155,6 +159,10 @@ function sanitizeError(error, accessKeyId, accessKeySecret, previous = null) {
 
 function credentialOperationError(code, error, accessKeyId, accessKeySecret, previous) {
   return sanitizeError({ code, message: String(error?.message || error || code) }, accessKeyId, accessKeySecret, previous)
+}
+
+function internalError(error, accessKeyId = '', accessKeySecret = '', previous = null) {
+  return sanitizeError({ code: 'InternalError', message: String(error?.message || error || 'InternalError') }, accessKeyId, accessKeySecret, previous)
 }
 
 function failurePayload({ accessKeyId, accessKeySecret, credentialSource, maskedAccessKeyId, error, attempts, outcome, fetchedAt, source = null, emptyCheck = null }) {
@@ -344,7 +352,9 @@ export function apply(ctx) {
         try {
           json(res, 200, await buildOverview(ctx, state, force))
         } catch (error) {
-          json(res, 500, { ok: false, error: { code: 'InternalError', message: String(error?.message || error).slice(0, 300) } })
+          let pair = null
+          try { pair = await readCredentialPair(ctx) } catch { /* 读取失败时没有密钥可用于脱敏，按空密钥处理 */ }
+          json(res, 500, { ok: false, error: internalError(error, pair?.accessKeyId || '', pair?.accessKeySecret || '') })
         }
       },
     }))
@@ -366,7 +376,7 @@ export function apply(ctx) {
           const verify = await verifyCredentials(accessKeyId, accessKeySecret, callApi, { version: PLUGIN_VERSION })
           json(res, 200, { ...verify, testedAt: new Date().toISOString() })
         } catch (error) {
-          json(res, 500, { ok: false, error: { code: 'InternalError', message: String(error?.message || error).slice(0, 300) } })
+          json(res, 500, { ok: false, saved: false, error: internalError(error, accessKeyId, accessKeySecret) })
         }
       },
     }))
@@ -436,7 +446,7 @@ export function apply(ctx) {
         try {
           verify = await verifyCredentials(accessKeyId, accessKeySecret, callApi, { version: PLUGIN_VERSION })
         } catch (error) {
-          return json(res, 500, { ok: false, saved: false, error: { code: 'InternalError', message: String(error?.message || error).slice(0, 300) } })
+          return json(res, 500, { ok: false, saved: false, error: internalError(error, accessKeyId, accessKeySecret) })
         }
         const kind = verify.ok ? null : classifyApiError(verify.error)
         // 只有验证通过或「权限不足」这类说明 Key 本身有效的错误才落盘。
