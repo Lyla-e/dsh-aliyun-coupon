@@ -55,6 +55,7 @@ window.__ModuleLoader__.load({
       credentialErrorHint: '请按上面的提示处理后重试；如果问题持续，请确认 DSH 正在运行。',
       guideEyebrowFailed: '连接未通过，尚未保存',
       guideEyebrowSavedFailed: '已保存，但查询没有成功',
+      guideEyebrowTestWarning: '连接成功，但权限不足可能让查询结果不准确',
       guideEyebrowRetryKept: '连接未通过，原有凭据保持不变；请按引导稍后重试',
       guideEyebrowKept: '连接未通过，新凭据未保存；原有凭据保持不变',
       akId: 'AccessKey ID',
@@ -101,6 +102,9 @@ window.__ModuleLoader__.load({
       testPass: '连接成功，请点「测试并保存」按钮完成保存',
       testPassPrimary: 'DescribeCoupon 接口可用。',
       testPassFallback: '新接口 DescribeCoupon 没有返回数据，但备用接口 QueryCashCoupons 可用。',
+      testPassWarning: '凭证可用，但查询结果可能不完整',
+      testPassPermissionWarning: '部分券接口或权限探针被拒绝，空列表可能是权限不足造成的。请按下面的引导补权限。',
+      testPassUnknownWarning: '部分券接口或权限探针没有成功（可能被限流或网络问题），暂时无法确认是否真的没有券。',
       summaryRemaining: '剩余可用',
       summaryFace: '券面合计',
       summaryUsed: '已抵扣',
@@ -117,9 +121,9 @@ window.__ModuleLoader__.load({
       emptyVerifiedTitle: '阿里云返回：当前没有代金券',
       emptyVerifiedText: '查询接口调用成功，但只返回了空列表。刚领取的券可能有几分钟延迟；如果控制台里显示有券，稍后刷新再试。',
       emptyUnverifiedTitle: '没有查到券，但还不能确定是不是真的没有',
-      emptyUnverifiedText: '券接口返回了空列表，而用来确认权限的探针也被拒绝了，所以可能是凭证权限不足，让阿里云「静默」返回了空列表。请按下面的提示补权限，再点重试。',
+      emptyUnverifiedText: '有券接口返回了空列表，但另一个券接口或权限探针没有通过，所以可能是凭证权限不足，让阿里云「静默」返回了空列表。请按下面的提示补权限，再点重试。',
       emptyUnknownTitle: '没有查到券，而且暂时无法确认权限',
-      emptyUnknownText: '两个券接口都成功返回了空列表，但权限探针没有成功（可能被限流或网络问题）。这不影响「现在没查到券」这个结果；请重试，或到阿里云卡券页面核对。',
+      emptyUnknownText: '有券接口返回了空列表，但另一个券接口或权限探针没有成功（可能被限流、网络问题或其它错误）。这不代表真的没有券；请重试，或到阿里云卡券页面核对。',
       openCoupons: '打开阿里云优惠券页面',
     }
 
@@ -156,6 +160,7 @@ window.__ModuleLoader__.load({
       credentialErrorHint: 'Fix the problem above and retry; if it persists, confirm DSH is running.',
       guideEyebrowFailed: 'Connection failed — nothing was saved',
       guideEyebrowSavedFailed: 'Saved, but the query did not succeed',
+      guideEyebrowTestWarning: 'Connected, but missing permissions may make the result inaccurate',
       guideEyebrowRetryKept: 'Connection check failed; existing credentials were kept. Follow the steps and retry later.',
       guideEyebrowKept: 'Connection check failed; the new credentials were not saved and existing credentials were kept.',
       akId: 'AccessKey ID',
@@ -202,6 +207,9 @@ window.__ModuleLoader__.load({
       testPass: 'Connection successful — click "Test and save" to finish saving',
       testPassPrimary: 'The DescribeCoupon API is reachable.',
       testPassFallback: 'DescribeCoupon returned no data, but the fallback QueryCashCoupons API works.',
+      testPassWarning: 'Credentials work, but the result may be incomplete',
+      testPassPermissionWarning: 'A coupon API or the permission probe was denied, so missing permissions may explain the empty list. Follow the guide below to grant access.',
+      testPassUnknownWarning: 'A coupon API or the permission probe did not succeed (rate limit or network?). We cannot yet confirm whether you really have no coupons.',
       summaryRemaining: 'Remaining',
       summaryFace: 'Face value',
       summaryUsed: 'Used',
@@ -218,9 +226,9 @@ window.__ModuleLoader__.load({
       emptyVerifiedTitle: 'Alibaba Cloud says: no coupons right now',
       emptyVerifiedText: 'The query succeeded but returned an empty list. A newly granted coupon can take a few minutes; if the console shows one, refresh again shortly.',
       emptyUnverifiedTitle: 'No coupons were found, but we cannot be sure there are none',
-      emptyUnverifiedText: 'The coupon APIs returned empty lists while the permission probe was also denied, so missing permissions may have made Alibaba Cloud silently return an empty list. Fix the permission below, then click Retry.',
+      emptyUnverifiedText: 'One coupon API returned an empty list, but another coupon API or the permission probe did not pass, so missing permissions may have made Alibaba Cloud silently return an empty list. Fix the permission below, then click Retry.',
       emptyUnknownTitle: 'No coupons were found, and permissions could not be confirmed',
-      emptyUnknownText: 'Both coupon APIs succeeded with empty lists, but the permission probe did not succeed (rate limit or network?). The "no coupons found now" result still stands; retry, or check the Alibaba Cloud coupon page.',
+      emptyUnknownText: 'One coupon API returned an empty list, but another coupon API or the permission probe did not succeed (rate limit, network, or another error). This does not prove you have no coupons; retry, or check the Alibaba Cloud coupon page.',
       openCoupons: 'Open the Alibaba Cloud coupons page',
     }
 
@@ -628,7 +636,21 @@ body[data-ds-dark-theme] .alyc-page{
       )
 
       let resultNode = null
-      if (result && result.ok) {
+      const emptyWarning = result && result.ok && result.status === 'empty' && result.emptyCheck && result.emptyCheck.verified !== true
+      if (emptyWarning) {
+        const verifiedFalse = result.emptyCheck.verified === false
+        resultNode = h(React.Fragment, null,
+          h('div', { className: 'alyc-notice alyc-notice--warn', role: 'status' },
+            h('p', { style: { fontWeight: 600 } }, t('testPassWarning')),
+            h('p', {}, verifiedFalse ? t('testPassPermissionWarning') : t('testPassUnknownWarning')),
+          ),
+          verifiedFalse ? h(GuideCard, {
+            t, lang, guide: result.guide || result.emptyCheck.guide, error: result.error || { code: result.emptyCheck.code || 'UnknownError', message: '' },
+            diagnostics: result.diagnostics || '', eyebrow: t('guideEyebrowTestWarning'),
+            onCopy, copyState,
+          }) : null,
+        )
+      } else if (result && result.ok) {
         resultNode = h('div', { className: 'alyc-notice alyc-notice--ok', role: 'status' },
           h('div', { className: 'alyc-okTitle' }, t('testPass')),
           h('p', {}, result.source === 'QueryCashCoupons' && result.fallback ? t('testPassFallback') : t('testPassPrimary')),

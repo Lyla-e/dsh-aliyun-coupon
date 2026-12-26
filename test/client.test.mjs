@@ -143,3 +143,13 @@ test('分页不完整时界面显示数据不完整警告与已加载数量', ()
   assert.match(source, /paginationNotice/)
   assert.match(cssRule('.alyc-notice--warn'), /border-color:var\(--alyc-warn-border\)/)
 })
+
+test('空/失败混合时不再只怪探针：空态文案通用化，测试连接成功但有权限告警', () => {
+  assert.match(source, /emptyUnverifiedText: '有券接口返回了空列表，但另一个券接口或权限探针没有通过/)
+  assert.match(source, /emptyUnknownText: '有券接口返回了空列表，但另一个券接口或权限探针没有成功/)
+  assert.match(source, /emptyUnverifiedText: 'One coupon API returned an empty list, but another coupon API or the permission probe did not pass/)
+  assert.match(source, /emptyUnknownText: 'One coupon API returned an empty list, but another coupon API or the permission probe did not succeed/)
+  assert.match(source, /result\.ok && result\.status === 'empty' && result\.emptyCheck && result\.emptyCheck\.verified !== true/)
+  assert.match(source, /t\('testPassPermissionWarning'\)/)
+  assert.match(source, /t\('guideEyebrowTestWarning'\)/)
+})

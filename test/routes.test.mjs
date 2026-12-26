@@ -499,3 +499,26 @@ test('两个接口都成功但为空：探针成功 → empty + verified:true', 
     assert.deepEqual(actions.slice(-3), ['DescribeCoupon', 'QueryCashCoupons', 'QueryAccountBalance'])
   } finally { mock.restore() }
 })
+
+test('一个券接口成功为空、另一个被拒：overview 优先 empty 三态，权限失败进入诊断', async () => {
+  const { routes } = makeCtx()
+  const mock = mockFetch(action => {
+    if (action === 'DescribeCoupon') return { body: { Code: 'Success', Data: [], TotalCount: 0 } }
+    if (action === 'QueryCashCoupons') return FORBIDDEN
+    return { body: { Code: 'Success', Data: { AvailableBalance: '0' } } }
+  })
+  try {
+    await callRoute(routes.get('/api/dsh-aliyun-coupon/credentials'), { method: 'POST', body: { accessKeyId: AK_ID, accessKeySecret: AK_SECRET } })
+    const res = await callRoute(routes.get('/api/dsh-aliyun-coupon/overview'), { url: '/api/dsh-aliyun-coupon/overview' })
+    assert.equal(res.json.ok, true)
+    assert.equal(res.json.outcome, 'empty')
+    assert.equal(res.json.emptyCheck.verified, false)
+    assert.equal(res.json.emptyCheck.code, 'Forbidden.RAM')
+    assert.equal(res.json.emptyCheck.failedApi, 'QueryCashCoupons')
+    assert.equal(res.json.emptyCheck.guide.kind, 'permission')
+    assert.match(res.json.diagnostics, /QueryCashCoupons\(2017-12-14\): 失败 Forbidden\.RAM/)
+    assert.match(res.json.diagnostics, /空列表校验: 券接口 QueryCashCoupons 被拒绝（Forbidden\.RAM）/)
+    assert.ok(!res.json.diagnostics.includes(AK_SECRET))
+    assert.deepEqual(mock.calls.map(call => call.action), ['DescribeCoupon', 'QueryCashCoupons', 'QueryAccountBalance', 'DescribeCoupon', 'QueryCashCoupons', 'QueryAccountBalance'])
+  } finally { mock.restore() }
+})

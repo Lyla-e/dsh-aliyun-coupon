@@ -304,14 +304,53 @@ test('空列表 + 探针报 Throttling：无法确定（verified=null），不�
   assert.equal(result.emptyCheck.guide, undefined)
 })
 
-test('DescribeCoupon 成功但为空、QueryCashCoupons 无权限：按无权限处理而非空列表', async () => {
+test('DescribeCoupon 成功但为空、QueryCashCoupons 无权限：仍按 empty 三态，权限失败进诊断', async () => {
   const api = mockApi({
     DescribeCoupon: describeBody([]),
     QueryCashCoupons: new MockApiError('NoPermission', 'denied'),
+    QueryAccountBalance: { Code: 'Success', Data: { AvailableBalance: '0.00' } },
   })
   const result = await queryCoupons(ID, SECRET, api.fn)
-  assert.equal(result.status, 'no_permission')
-  assert.equal(result.error.code, 'NoPermission')
+  assert.equal(result.status, 'empty')
+  assert.equal(result.source, 'DescribeCoupon')
+  assert.equal(result.emptyCheck.verified, false)
+  assert.equal(result.emptyCheck.code, 'NoPermission')
+  assert.equal(result.emptyCheck.failedApi, 'QueryCashCoupons')
+  assert.equal(result.emptyCheck.probeVerified, true)
+  assert.equal(result.emptyCheck.guide.kind, 'permission')
+  assert.deepEqual(result.attempts.map(attempt => attempt.ok), [true, false, true])
+  assert.equal(result.attempts[1].error.code, 'NoPermission')
+  assert.deepEqual(api.calls.map(call => call.action), ['DescribeCoupon', 'QueryCashCoupons', 'QueryAccountBalance'])
+})
+
+test('DescribeCoupon 无权限、QueryCashCoupons 成功但为空：仍按 empty 三态并指向被拒的券接口', async () => {
+  const api = mockApi({
+    DescribeCoupon: new MockApiError('NoPermission', 'denied'),
+    QueryCashCoupons: cashBody([]),
+    QueryAccountBalance: { Code: 'Success', Data: { AvailableBalance: '0.00' } },
+  })
+  const result = await queryCoupons(ID, SECRET, api.fn)
+  assert.equal(result.status, 'empty')
+  assert.equal(result.source, 'QueryCashCoupons')
+  assert.equal(result.emptyCheck.verified, false)
+  assert.equal(result.emptyCheck.code, 'NoPermission')
+  assert.equal(result.emptyCheck.failedApi, 'DescribeCoupon')
+  assert.equal(result.emptyCheck.guide.kind, 'permission')
+})
+
+test('DescribeCoupon 成功为空、QueryCashCoupons 限流：empty 但 verified=null，不误报权限也不误报真的没券', async () => {
+  const api = mockApi({
+    DescribeCoupon: describeBody([]),
+    QueryCashCoupons: new MockApiError('Throttling', 'slow down'),
+    QueryAccountBalance: { Code: 'Success', Data: { AvailableBalance: '0.00' } },
+  })
+  const result = await queryCoupons(ID, SECRET, api.fn)
+  assert.equal(result.status, 'empty')
+  assert.equal(result.emptyCheck.verified, null)
+  assert.equal(result.emptyCheck.code, 'Throttling')
+  assert.equal(result.emptyCheck.failedApi, 'QueryCashCoupons')
+  assert.equal(result.emptyCheck.probeVerified, true)
+  assert.equal(result.emptyCheck.guide, undefined)
 })
 
 test('多个失败时 pickPrimaryError 按根因优先级取舍', () => {
@@ -366,4 +405,41 @@ test('测试连接：两个都失败 → ok=false，带错误与修复引导；�
   assert.ok(!result.diagnostics.includes(ID))
   assert.match(result.diagnostics, /RequestId=REQ-404/)
   assert.match(result.diagnostics, /HTTP 404/)
+})
+
+test('测试连接与 overview 共用判定：DescribeCoupon 空、QueryCashCoupons 无权限 → 空列表三态，不保存也给出权限引导', async () => {
+  const api = mockApi({
+    DescribeCoupon: describeBody([]),
+    QueryCashCoupons: new MockApiError('NoPermission', 'denied'),
+    QueryAccountBalance: { Code: 'Success', Data: { AvailableBalance: '0.00' } },
+  })
+  const result = await verifyCredentials(ID, SECRET, api.fn, { version: '9.9.9' })
+  assert.equal(result.ok, true)
+  assert.equal(result.status, 'empty')
+  assert.equal(result.outcome, 'empty')
+  assert.equal(result.source, 'DescribeCoupon')
+  assert.equal(result.fallback, false)
+  assert.equal(result.emptyCheck.verified, false)
+  assert.equal(result.emptyCheck.code, 'NoPermission')
+  assert.equal(result.emptyCheck.failedApi, 'QueryCashCoupons')
+  assert.equal(result.guide.kind, 'permission')
+  assert.equal(result.attempts.length, 3)
+  assert.equal(api.calls[0].params.PageSize, 1)
+  assert.match(result.diagnostics, /QueryCashCoupons\(2017-12-14\): 失败 NoPermission/)
+  assert.match(result.diagnostics, /空列表校验: 券接口 QueryCashCoupons 被拒绝（NoPermission）/)
+})
+
+test('测试连接：两个券接口都成功为空 + 探针成功 → ok 且 empty/verified=true', async () => {
+  const api = mockApi({
+    DescribeCoupon: describeBody([]),
+    QueryCashCoupons: cashBody([]),
+    QueryAccountBalance: { Code: 'Success', Data: { AvailableBalance: '0.00' } },
+  })
+  const result = await verifyCredentials(ID, SECRET, api.fn, { version: '9.9.9' })
+  assert.equal(result.ok, true)
+  assert.equal(result.status, 'empty')
+  assert.equal(result.emptyCheck.verified, true)
+  assert.equal(result.guide, undefined)
+  assert.equal(result.attempts.length, 3)
+  assert.match(result.diagnostics, /空列表校验: QueryAccountBalance 探针调用成功/)
 })

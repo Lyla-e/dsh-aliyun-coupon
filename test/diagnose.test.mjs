@@ -173,3 +173,30 @@ test('诊断信息：成功条目、未配置、空列表探针三种状态', ()
   assert.match(unconfigured, /AccessKey ID 前缀: （未配置）/)
   assert.match(unconfigured, /- （无）/)
 })
+
+test('诊断信息：券接口空/失败混合时保留失败尝试并区分被拒来源', () => {
+  const denied = buildDiagnostics({
+    version: '0.2.2',
+    accessKeyId: 'LTAI5tAbCdEfGhIjKlMnOp',
+    attempts: [
+      { action: 'DescribeCoupon', version: '2023-09-30', ok: true, count: 0 },
+      { action: 'QueryCashCoupons', version: '2017-12-14', ok: false, error: { code: 'Forbidden.RAM', httpStatus: 403, requestId: 'REQ-PERM' } },
+      { action: 'QueryAccountBalance', version: '2017-12-14', ok: true },
+    ],
+    emptyCheck: { probe: 'QueryAccountBalance', verified: false, code: 'Forbidden.RAM', failedApi: 'QueryCashCoupons', probeVerified: true },
+  })
+  assert.match(denied, /QueryCashCoupons\(2017-12-14\): 失败 Forbidden\.RAM（HTTP 403） RequestId=REQ-PERM/)
+  assert.match(denied, /空列表校验: 券接口 QueryCashCoupons 被拒绝（Forbidden\.RAM）/)
+  assert.match(denied, /QueryAccountBalance 探针调用成功/)
+
+  const unknown = buildDiagnostics({
+    attempts: [
+      { action: 'DescribeCoupon', version: '2023-09-30', ok: true, count: 0 },
+      { action: 'QueryCashCoupons', version: '2017-12-14', ok: false, error: { code: 'Throttling' } },
+      { action: 'QueryAccountBalance', version: '2017-12-14', ok: true },
+    ],
+    emptyCheck: { probe: 'QueryAccountBalance', verified: null, code: 'Throttling', failedApi: 'QueryCashCoupons', probeVerified: true },
+  })
+  assert.match(unknown, /券接口 QueryCashCoupons 失败（Throttling）/)
+  assert.match(unknown, /无法确认是否真的没有券/)
+})
