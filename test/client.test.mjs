@@ -128,3 +128,9 @@ test('环境变量兜底在界面明示，提示删除本机凭证不会移除�
   assert.match(source, /t\('envSourceNotice'\)/)
   assert.match(source, /ALIYUN_ACCESS_KEY_ID \/ ALIYUN_ACCESS_KEY_SECRET\. Removing saved credentials will not remove them\./)
 })
+
+test('保存遇到临时错误且保留旧凭据时，引导标题提示稍后重试', () => {
+  assert.match(source, /guideEyebrowRetryKept: '连接未通过，原有凭据保持不变；请按引导稍后重试'/)
+  assert.match(source, /guideEyebrowKept: '连接未通过，新凭据未保存；原有凭据保持不变'/)
+  assert.match(source, /result\.keptExisting \? \(result\.retryable \? t\('guideEyebrowRetryKept'\) : t\('guideEyebrowKept'\)\) : t\('guideEyebrowFailed'\)/)
+})

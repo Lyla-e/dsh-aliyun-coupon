@@ -7,7 +7,7 @@
  */
 import crypto from 'node:crypto'
 import { readFileSync } from 'node:fs'
-import { buildDiagnostics, buildGuide, classifyApiError, errorCode, maskAccessKeyId, redactSensitive } from './lib/diagnose.js'
+import { buildDiagnostics, buildGuide, classifyApiError, errorCode, isPermissionKind, maskAccessKeyId, redactSensitive } from './lib/diagnose.js'
 import { queryCoupons, summarize, verifyCredentials } from './lib/query.js'
 import { validateCredentials } from './lib/validate.js'
 
@@ -438,10 +438,21 @@ export function apply(ctx) {
           return json(res, 500, { ok: false, saved: false, error: { code: 'InternalError', message: String(error?.message || error).slice(0, 300) } })
         }
         const kind = verify.ok ? null : classifyApiError(verify.error)
-        const rejected = kind === 'invalid_key' || kind === 'bad_signature'
-        if (rejected) {
-          // Key 不存在或 Secret 不匹配：这对凭据不可能工作，不写入凭据存储。
-          return json(res, 200, { ...verify, ok: false, saved: false, testedAt: new Date().toISOString() })
+        // 只有验证通过或「权限不足」这类说明 Key 本身有效的错误才落盘。
+        // 网络/限流/上游 5xx/未知错误可能只是暂时故障，不能拿它们覆盖仍可能有效的旧凭据。
+        const persistable = verify.ok || isPermissionKind(kind)
+        if (!persistable) {
+          const existing = await readCredentialPair(ctx)
+          const retryable = kind === 'network' || kind === 'throttled' || kind === 'upstream' || kind === 'unknown'
+          return json(res, 200, {
+            ...verify,
+            ok: false,
+            saved: false,
+            keptExisting: Boolean(existing),
+            credentialSource: existing?.credentialSource || null,
+            retryable,
+            testedAt: new Date().toISOString(),
+          })
         }
         const oldId = await readStoredCredential(ctx, CREDENTIAL_ID)
         const oldSecret = await readStoredCredential(ctx, CREDENTIAL_SECRET)

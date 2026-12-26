@@ -54,6 +54,8 @@ window.__ModuleLoader__.load({
       credentialErrorHint: '请按上面的提示处理后重试；如果问题持续，请确认 DSH 正在运行。',
       guideEyebrowFailed: '连接未通过，尚未保存',
       guideEyebrowSavedFailed: '已保存，但查询没有成功',
+      guideEyebrowRetryKept: '连接未通过，原有凭据保持不变；请按引导稍后重试',
+      guideEyebrowKept: '连接未通过，新凭据未保存；原有凭据保持不变',
       akId: 'AccessKey ID',
       akSecret: 'AccessKey Secret',
       akPlaceholderId: 'LTAI…',
@@ -152,6 +154,8 @@ window.__ModuleLoader__.load({
       credentialErrorHint: 'Fix the problem above and retry; if it persists, confirm DSH is running.',
       guideEyebrowFailed: 'Connection failed — nothing was saved',
       guideEyebrowSavedFailed: 'Saved, but the query did not succeed',
+      guideEyebrowRetryKept: 'Connection check failed; existing credentials were kept. Follow the steps and retry later.',
+      guideEyebrowKept: 'Connection check failed; the new credentials were not saved and existing credentials were kept.',
       akId: 'AccessKey ID',
       akSecret: 'AccessKey Secret',
       akPlaceholderId: 'LTAI…',
@@ -628,7 +632,9 @@ body[data-ds-dark-theme] .alyc-page{
       } else if (result && !result.ok) {
         resultNode = h(GuideCard, {
           t, lang, guide: result.guide, error: result.error, diagnostics: result.diagnostics || '',
-          eyebrow: resultKind === 'test' || result.saved === false ? t('guideEyebrowFailed') : t('guideEyebrowSavedFailed'),
+          eyebrow: resultKind === 'test' || result.saved === false
+            ? (result.keptExisting ? (result.retryable ? t('guideEyebrowRetryKept') : t('guideEyebrowKept')) : t('guideEyebrowFailed'))
+            : t('guideEyebrowSavedFailed'),
           onCopy, copyState,
         })
       }

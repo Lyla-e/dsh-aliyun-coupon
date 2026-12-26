@@ -264,6 +264,57 @@ test('Key 不存在：不保存（saved:false），并返回 invalid_key 引导'
   } finally { mock.restore() }
 })
 
+test('网络错误/限流/上游 5xx/未知错误保存时不覆盖旧凭证，并提示可重试', async () => {
+  const cases = [
+    ['网络错误', () => new TypeError('fetch failed')],
+    ['限流', () => ({ status: 503, body: { Code: 'Throttling.User', Message: 'Request was throttled.', RequestId: 'REQ-THROTTLE' } })],
+    ['上游 5xx', () => ({ status: 500, body: { Code: 'InternalError', Message: 'Server error.', RequestId: 'REQ-500' } })],
+    ['未知错误', () => ({ status: 400, body: { Code: 'SomethingUnexpected', Message: 'Unexpected failure.', RequestId: 'REQ-UNKNOWN' } })],
+  ]
+  for (const [label, reply] of cases) {
+    const { routes, store } = makeCtx({ ALIYUN_ACCESS_KEY_ID: OLD_ID, ALIYUN_ACCESS_KEY_SECRET: OLD_SECRET })
+    const mock = mockFetch(reply)
+    try {
+      const res = await callRoute(routes.get('/api/dsh-aliyun-coupon/credentials'), { method: 'POST', body: { accessKeyId: NEW_ID, accessKeySecret: NEW_SECRET } })
+      assert.equal(res.status, 200, label)
+      assert.equal(res.json.ok, false, label)
+      assert.equal(res.json.saved, false, label)
+      assert.equal(res.json.retryable, true, label)
+      assert.equal(res.json.keptExisting, true, label)
+      assert.equal(res.json.credentialSource, 'store', label)
+      assert.equal(store.get('ALIYUN_ACCESS_KEY_ID'), OLD_ID, `${label}：旧 ID 应保持不变`)
+      assert.equal(store.get('ALIYUN_ACCESS_KEY_SECRET'), OLD_SECRET, `${label}：旧 Secret 应保持不变`)
+      assert.ok(!JSON.stringify(res.json).includes(NEW_SECRET), `${label}：响应不含新 Secret`)
+      assert.ok(!JSON.stringify(res.json).includes(OLD_SECRET), `${label}：响应不含旧 Secret`)
+    } finally { mock.restore() }
+  }
+})
+
+test('保存时没有旧凭证且遇到网络错误：不落盘，keptExisting:false', async () => {
+  const { routes, store } = makeCtx()
+  const mock = mockFetch(() => new TypeError('fetch failed'))
+  try {
+    const res = await callRoute(routes.get('/api/dsh-aliyun-coupon/credentials'), { method: 'POST', body: { accessKeyId: AK_ID, accessKeySecret: AK_SECRET } })
+    assert.equal(res.json.saved, false)
+    assert.equal(res.json.retryable, true)
+    assert.equal(res.json.keptExisting, false)
+    assert.equal(store.size, 0)
+  } finally { mock.restore() }
+})
+
+test('非权限类的业务错误（如未开通）也不落盘，且不标记为可重试', async () => {
+  const { routes, store } = makeCtx({ ALIYUN_ACCESS_KEY_ID: OLD_ID, ALIYUN_ACCESS_KEY_SECRET: OLD_SECRET })
+  const mock = mockFetch(() => ({ status: 400, body: { Code: 'NotActivated', Message: 'Service is not activated.', RequestId: 'REQ-NA' } }))
+  try {
+    const res = await callRoute(routes.get('/api/dsh-aliyun-coupon/credentials'), { method: 'POST', body: { accessKeyId: NEW_ID, accessKeySecret: NEW_SECRET } })
+    assert.equal(res.json.saved, false)
+    assert.equal(res.json.retryable, false)
+    assert.equal(res.json.keptExisting, true)
+    assert.equal(store.get('ALIYUN_ACCESS_KEY_ID'), OLD_ID)
+    assert.equal(store.get('ALIYUN_ACCESS_KEY_SECRET'), OLD_SECRET)
+  } finally { mock.restore() }
+})
+
 test('保存成功：查询、缓存命中、强制刷新、删除', async () => {
   const { routes, store } = makeCtx()
   const mock = mockFetch(action => action === 'DescribeCoupon' ? { body: OK_COUPON } : { body: { Code: 'Success' } })
