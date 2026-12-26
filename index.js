@@ -103,16 +103,42 @@ async function readCredential(ctx, ref) {
   return typeof fromEnv === 'string' ? fromEnv.trim() : ''
 }
 
-function sanitizeError(error, accessKeyId, accessKeySecret) {
+async function readStoredCredential(ctx, ref) {
+  try {
+    const hit = await ctx.credentials.resolve(ref)
+    return { ok: true, value: hit && typeof hit.value === 'string' ? hit.value.trim() : '' }
+  } catch (error) {
+    return { ok: false, error }
+  }
+}
+
+/** 把单个凭据槽恢复到写入前的状态（旧值为空则删除），返回是否成功。 */
+async function restoreCredential(ctx, ref, oldValue) {
+  try {
+    if (oldValue) await ctx.credentials.set(ref, oldValue)
+    else await ctx.credentials.unset(ref)
+    return true
+  } catch {
+    return false
+  }
+}
+
+function sanitizeError(error, accessKeyId, accessKeySecret, previous = null) {
   const source = error || {}
+  let raw = String(source.message ?? '')
+  if (previous && (previous.accessKeyId || previous.accessKeySecret)) raw = redactSensitive(raw, previous)
   const out = {
     code: errorCode(source),
-    message: redactSensitive(String(source.message ?? '').slice(0, 300), { accessKeyId, accessKeySecret }),
+    message: redactSensitive(raw, { accessKeyId, accessKeySecret }).slice(0, 300),
   }
   if (Number.isInteger(source.httpStatus)) out.httpStatus = source.httpStatus
   if (source.requestId) out.requestId = source.requestId
   if (source.api) out.api = source.api
   return out
+}
+
+function credentialOperationError(code, error, accessKeyId, accessKeySecret, previous) {
+  return sanitizeError({ code, message: String(error?.message || error || code) }, accessKeyId, accessKeySecret, previous)
 }
 
 function failurePayload({ accessKeyId, accessKeySecret, maskedAccessKeyId, error, attempts, outcome, fetchedAt, source = null, emptyCheck = null }) {
@@ -329,9 +355,42 @@ export function apply(ctx) {
       handler: async (req, res) => {
         if (!trustedRequest(req)) return json(res, 403, { ok: false, error: { code: 'NotTrusted', message: '只接受本机请求' } })
         if (req.method === 'DELETE') {
-          await ctx.credentials.unset(CREDENTIAL_ID)
-          await ctx.credentials.unset(CREDENTIAL_SECRET)
+          const oldId = await readStoredCredential(ctx, CREDENTIAL_ID)
+          const oldSecret = await readStoredCredential(ctx, CREDENTIAL_SECRET)
+          if (!oldId.ok || !oldSecret.ok) {
+            return json(res, 500, {
+              ok: false,
+              configured: Boolean(await readCredential(ctx, CREDENTIAL_ID)) && Boolean(await readCredential(ctx, CREDENTIAL_SECRET)),
+              partial: false,
+              rolledBack: false,
+              error: credentialOperationError('CredentialDeleteFailed', '无法读取现有凭据，未执行删除', '', '', { accessKeyId: oldId.value, accessKeySecret: oldSecret.value }),
+            })
+          }
+          const previous = { accessKeyId: oldId.value, accessKeySecret: oldSecret.value }
+          let deleteError = null
+          try {
+            // 先删 Secret 再删 ID：即使中途失败，也不会留下「ID 已删、Secret 还在」的孤儿。
+            await ctx.credentials.unset(CREDENTIAL_SECRET)
+            await ctx.credentials.unset(CREDENTIAL_ID)
+          } catch (error) {
+            deleteError = error
+          }
           state.cache = null
+          if (deleteError) {
+            const restoredSecret = await restoreCredential(ctx, CREDENTIAL_SECRET, oldSecret.value)
+            const restoredId = await restoreCredential(ctx, CREDENTIAL_ID, oldId.value)
+            const rolledBack = restoredSecret && restoredId
+            const message = rolledBack
+              ? `凭据删除失败，已恢复原有凭据：${deleteError?.message || deleteError}`
+              : `凭据删除失败，且自动回滚未完成，凭据可能处于部分状态，请重试删除：${deleteError?.message || deleteError}`
+            return json(res, 500, {
+              ok: false,
+              configured: Boolean(await readCredential(ctx, CREDENTIAL_ID)) && Boolean(await readCredential(ctx, CREDENTIAL_SECRET)),
+              partial: !rolledBack,
+              rolledBack,
+              error: credentialOperationError('CredentialDeleteFailed', message, '', '', previous),
+            })
+          }
           return json(res, 200, { ok: true, configured: false, maskedAccessKeyId: null })
         }
         if (req.method !== 'POST') return json(res, 405, { ok: false, error: { code: 'MethodNotAllowed', message: '只支持 POST / DELETE' } })
@@ -353,13 +412,41 @@ export function apply(ctx) {
           // Key 不存在或 Secret 不匹配：这对凭据不可能工作，不写入凭据存储。
           return json(res, 200, { ...verify, ok: false, saved: false, testedAt: new Date().toISOString() })
         }
+        const oldId = await readStoredCredential(ctx, CREDENTIAL_ID)
+        const oldSecret = await readStoredCredential(ctx, CREDENTIAL_SECRET)
+        if (!oldId.ok || !oldSecret.ok) {
+          return json(res, 500, {
+            ok: false,
+            saved: false,
+            partial: false,
+            rolledBack: false,
+            error: credentialOperationError('CredentialWriteFailed', '无法读取现有凭据，未保存新凭据', accessKeyId, accessKeySecret),
+          })
+        }
+        const previous = { accessKeyId: oldId.value, accessKeySecret: oldSecret.value }
+        let writeError = null
         try {
           await ctx.credentials.set(CREDENTIAL_ID, accessKeyId)
           await ctx.credentials.set(CREDENTIAL_SECRET, accessKeySecret)
         } catch (error) {
-          return json(res, 500, { ok: false, saved: false, error: { code: 'CredentialWriteFailed', message: `凭据保存失败：${String(error?.message || error).slice(0, 200)}` } })
+          writeError = error
         }
         state.cache = null
+        if (writeError) {
+          const restoredId = await restoreCredential(ctx, CREDENTIAL_ID, oldId.value)
+          const restoredSecret = await restoreCredential(ctx, CREDENTIAL_SECRET, oldSecret.value)
+          const rolledBack = restoredId && restoredSecret
+          const message = rolledBack
+            ? `凭据保存失败，已恢复原有凭据：${writeError?.message || writeError}`
+            : `凭据保存失败，且自动回滚未完成，凭据可能处于部分写入状态，请重新保存或删除凭据：${writeError?.message || writeError}`
+          return json(res, 500, {
+            ok: false,
+            saved: false,
+            partial: !rolledBack,
+            rolledBack,
+            error: credentialOperationError('CredentialWriteFailed', message, accessKeyId, accessKeySecret, previous),
+          })
+        }
         const saved = { ...verify, ok: verify.ok, saved: true, configured: true, maskedAccessKeyId: maskAccessKeyId(accessKeyId), testedAt: new Date().toISOString() }
         json(res, 200, saved)
       },

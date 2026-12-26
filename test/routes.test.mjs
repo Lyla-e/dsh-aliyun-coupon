@@ -12,7 +12,7 @@ import { apply, inject } from '../index.js'
 const AK_ID = ['LTAI', '5t', 'Test', 'Only', '00000000'].join('')
 const AK_SECRET = ['Test', 'Only', 'NotReal', '0000000000000000'].join('')
 
-function makeCtx(initial = {}) {
+function makeCtx(initial = {}, options = {}) {
   const routes = new Map()
   const store = new Map(Object.entries(initial))
   const ctx = {
@@ -24,8 +24,14 @@ function makeCtx(initial = {}) {
     },
     credentials: {
       async resolve(ref) { return store.has(ref) ? { value: store.get(ref) } : null },
-      async set(ref, value) { store.set(ref, value) },
-      async unset(ref) { store.delete(ref) },
+      async set(ref, value) {
+        if (options.failSet?.(ref, value, store)) throw new Error(options.failSetMessage || `set failed: ${ref}`)
+        store.set(ref, value)
+      },
+      async unset(ref) {
+        if (options.failUnset?.(ref, store)) throw new Error(options.failUnsetMessage || `unset failed: ${ref}`)
+        store.delete(ref)
+      },
     },
     effect(fn) { this.disposable = fn() },
   }
@@ -210,6 +216,83 @@ test('保存成功：查询、缓存命中、强制刷新、删除', async () =>
     const afterRemove = await callRoute(routes.get('/api/dsh-aliyun-coupon/overview'), { url: '/api/dsh-aliyun-coupon/overview' })
     assert.equal(afterRemove.json.outcome, 'unconfigured')
   } finally { mock.restore() }
+})
+
+const OLD_ID = AK_ID
+const OLD_SECRET = AK_SECRET
+const NEW_ID = ['LTAI', '5t', 'Test', 'Only', '11111111'].join('')
+const NEW_SECRET = ['Test', 'Only', 'NotReal', '1111111111111111'].join('')
+
+test('保存第二步失败：回滚旧凭据并如实报告，不留下错配对', async () => {
+  const { routes, store } = makeCtx({ ALIYUN_ACCESS_KEY_ID: OLD_ID, ALIYUN_ACCESS_KEY_SECRET: OLD_SECRET }, {
+    failSet: (ref, value) => ref === 'ALIYUN_ACCESS_KEY_SECRET' && value === NEW_SECRET,
+    failSetMessage: `disk full while writing ${NEW_SECRET} / ${OLD_SECRET}`,
+  })
+  const mock = mockFetch(action => action === 'DescribeCoupon' ? { body: OK_COUPON } : { body: { Code: 'Success' } })
+  try {
+    const res = await callRoute(routes.get('/api/dsh-aliyun-coupon/credentials'), { method: 'POST', body: { accessKeyId: NEW_ID, accessKeySecret: NEW_SECRET } })
+    assert.equal(res.status, 500)
+    assert.equal(res.json.ok, false)
+    assert.equal(res.json.saved, false)
+    assert.equal(res.json.partial, false)
+    assert.equal(res.json.rolledBack, true)
+    assert.equal(res.json.error.code, 'CredentialWriteFailed')
+    assert.match(res.json.error.message, /已恢复原有凭据/)
+    assert.equal(store.get('ALIYUN_ACCESS_KEY_ID'), OLD_ID)
+    assert.equal(store.get('ALIYUN_ACCESS_KEY_SECRET'), OLD_SECRET)
+    assert.ok(!JSON.stringify(res.json).includes(NEW_SECRET))
+    assert.ok(!JSON.stringify(res.json).includes(OLD_SECRET))
+  } finally { mock.restore() }
+})
+
+test('保存失败且回滚失败：报告 partial:true 与未完成状态', async () => {
+  const { routes, store } = makeCtx({ ALIYUN_ACCESS_KEY_ID: OLD_ID, ALIYUN_ACCESS_KEY_SECRET: OLD_SECRET }, {
+    failSet: (ref, value) => (ref === 'ALIYUN_ACCESS_KEY_SECRET' && value === NEW_SECRET) || (ref === 'ALIYUN_ACCESS_KEY_ID' && value === OLD_ID),
+    failSetMessage: `write failed ${NEW_SECRET}`,
+  })
+  const mock = mockFetch(action => action === 'DescribeCoupon' ? { body: OK_COUPON } : { body: { Code: 'Success' } })
+  try {
+    const res = await callRoute(routes.get('/api/dsh-aliyun-coupon/credentials'), { method: 'POST', body: { accessKeyId: NEW_ID, accessKeySecret: NEW_SECRET } })
+    assert.equal(res.status, 500)
+    assert.equal(res.json.saved, false)
+    assert.equal(res.json.partial, true)
+    assert.equal(res.json.rolledBack, false)
+    assert.equal(res.json.error.code, 'CredentialWriteFailed')
+    assert.match(res.json.error.message, /自动回滚未完成/)
+    assert.equal(store.get('ALIYUN_ACCESS_KEY_ID'), NEW_ID)
+    assert.equal(store.get('ALIYUN_ACCESS_KEY_SECRET'), OLD_SECRET)
+    assert.ok(!JSON.stringify(res.json).includes(NEW_SECRET))
+  } finally { mock.restore() }
+})
+
+test('删除中途失败：恢复旧凭据，不留孤儿 Secret', async () => {
+  const { routes, store } = makeCtx({ ALIYUN_ACCESS_KEY_ID: OLD_ID, ALIYUN_ACCESS_KEY_SECRET: OLD_SECRET }, {
+    failUnset: ref => ref === 'ALIYUN_ACCESS_KEY_ID',
+  })
+  const res = await callRoute(routes.get('/api/dsh-aliyun-coupon/credentials'), { method: 'DELETE' })
+  assert.equal(res.status, 500)
+  assert.equal(res.json.ok, false)
+  assert.equal(res.json.partial, false)
+  assert.equal(res.json.rolledBack, true)
+  assert.equal(res.json.error.code, 'CredentialDeleteFailed')
+  assert.equal(store.get('ALIYUN_ACCESS_KEY_ID'), OLD_ID)
+  assert.equal(store.get('ALIYUN_ACCESS_KEY_SECRET'), OLD_SECRET)
+})
+
+test('删除失败且回滚失败：不留孤儿 Secret，报告 partial:true', async () => {
+  const { routes, store } = makeCtx({ ALIYUN_ACCESS_KEY_ID: OLD_ID, ALIYUN_ACCESS_KEY_SECRET: OLD_SECRET }, {
+    failUnset: ref => ref === 'ALIYUN_ACCESS_KEY_ID',
+    failSet: (ref, value) => ref === 'ALIYUN_ACCESS_KEY_SECRET' && value === OLD_SECRET,
+  })
+  const res = await callRoute(routes.get('/api/dsh-aliyun-coupon/credentials'), { method: 'DELETE' })
+  assert.equal(res.status, 500)
+  assert.equal(res.json.partial, true)
+  assert.equal(res.json.rolledBack, false)
+  assert.equal(res.json.error.code, 'CredentialDeleteFailed')
+  assert.match(res.json.error.message, /自动回滚未完成/)
+  assert.equal(store.has('ALIYUN_ACCESS_KEY_SECRET'), false)
+  assert.equal(store.get('ALIYUN_ACCESS_KEY_ID'), OLD_ID)
+  assert.ok(!JSON.stringify(res.json).includes(OLD_SECRET))
 })
 
 test('保存时权限不足：凭证照存但 ok:false；overview 给出 no_permission 引导与脱敏诊断', async () => {
