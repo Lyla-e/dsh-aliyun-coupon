@@ -16,6 +16,8 @@ const CREDENTIAL_ID = 'ALIYUN_ACCESS_KEY_ID'
 const CREDENTIAL_SECRET = 'ALIYUN_ACCESS_KEY_SECRET'
 const ROUTE_PREFIX = '/api/dsh-aliyun-coupon'
 const CACHE_TTL_MS = 60_000
+/** 强制刷新（?refresh=1）的最小间隔：期间重复点击直接返回上一次结果，不打上游。 */
+export const REFRESH_MIN_INTERVAL_MS = 5_000
 const PLUGIN_VERSION = (() => {
   try {
     return JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version || '0.0.0'
@@ -181,6 +183,18 @@ function failurePayload({ accessKeyId, accessKeySecret, credentialSource, masked
   return { ok: false, configured: true, outcome: outcome || 'error', credentialSource, maskedAccessKeyId, fetchedAt, error: safeError, guide: buildGuide(safeError), diagnostics }
 }
 
+function credentialFingerprint(accessKeyId, accessKeySecret) {
+  return crypto.createHash('sha256').update(`${accessKeyId}\0${accessKeySecret}`).digest('hex')
+}
+
+function invalidateOverviewState(state) {
+  state.cache = null
+  state.lastPayload = null
+  state.lastRefreshAt = 0
+  state.inflight = null
+  state.generation += 1
+}
+
 async function buildOverview(ctx, state, force) {
   const pair = await readCredentialPair(ctx)
   const accessKeyId = pair?.accessKeyId || ''
@@ -194,72 +208,101 @@ async function buildOverview(ctx, state, force) {
   if (!force && state.cache && now - state.cacheAt < CACHE_TTL_MS) {
     return { ...state.cache, cached: true }
   }
-  const result = await queryCoupons(accessKeyId, accessKeySecret, callApi)
-  const fetchedAt = new Date().toISOString()
+  const key = credentialFingerprint(accessKeyId, accessKeySecret)
+  if (state.inflight && state.inflight.key === key) return state.inflight.promise
 
-  if (result.status === 'ok') {
-    const coupons = result.coupons.sort((a, b) => {
-      const rank = item => (item.status === 'available' ? 0 : item.status === 'expired' ? 1 : 2)
-      return rank(a) - rank(b) || Number(b.remaining) - Number(a.remaining)
-    })
-    const payload = {
-      ok: true,
-      configured: true,
-      outcome: 'coupons',
-      credentialSource,
-      maskedAccessKeyId,
-      source: result.source,
-      fetchedAt,
-      cached: false,
-      summary: summarize(coupons),
-      coupons,
-      pagination: result.pagination || null,
+  // refresh=1 是用户手势，不是绕过限流的后门：间隔内的重复刷新直接复用上一次结果。
+  const sinceRefresh = now - state.lastRefreshAt
+  if (force && state.lastRefreshAt > 0 && sinceRefresh < REFRESH_MIN_INTERVAL_MS && state.lastPayload) {
+    return {
+      ...state.lastPayload,
+      cached: true,
+      refreshThrottled: true,
+      retryAfterMs: REFRESH_MIN_INTERVAL_MS - sinceRefresh,
     }
-    state.cache = payload
-    state.cacheAt = now
-    return payload
   }
 
-  if (result.status === 'empty') {
-    const payload = {
-      ok: true,
-      configured: true,
-      outcome: 'empty',
-      credentialSource,
-      maskedAccessKeyId,
-      source: result.source,
-      fetchedAt,
-      cached: false,
-      summary: summarize([]),
-      coupons: [],
-      emptyCheck: result.emptyCheck || null,
-      diagnostics: buildDiagnostics({
-        version: PLUGIN_VERSION,
-        generatedAt: fetchedAt,
-        accessKeyId,
-        secrets: { accessKeyId, accessKeySecret },
-        attempts: result.attempts,
-        error: null,
-        source: result.source,
-        emptyCheck: result.emptyCheck || null,
-      }),
-    }
-    state.cache = payload
-    state.cacheAt = now
-    return payload
-  }
+  state.lastRefreshAt = now
+  const generation = state.generation
+  let entry
+  const promise = (async () => {
+    try {
+      const result = await queryCoupons(accessKeyId, accessKeySecret, callApi)
+      const fetchedAt = new Date().toISOString()
+      let payload
 
-  // 失败不写缓存：用户改完权限后点「重试」应立即生效。
-  return failurePayload({
-    accessKeyId,
-    accessKeySecret,
-    credentialSource,
-    maskedAccessKeyId,
-    error: result.error,
-    attempts: result.attempts,
-    outcome: result.status === 'no_permission' ? 'no_permission' : 'error',
-    fetchedAt,
-  })
+      if (result.status === 'ok') {
+        const coupons = result.coupons.sort((a, b) => {
+          const rank = item => (item.status === 'available' ? 0 : item.status === 'expired' ? 1 : 2)
+          return rank(a) - rank(b) || Number(b.remaining) - Number(a.remaining)
+        })
+        payload = {
+          ok: true,
+          configured: true,
+          outcome: 'coupons',
+          credentialSource,
+          maskedAccessKeyId,
+          source: result.source,
+          fetchedAt,
+          cached: false,
+          summary: summarize(coupons),
+          coupons,
+          pagination: result.pagination || null,
+        }
+      } else if (result.status === 'empty') {
+        payload = {
+          ok: true,
+          configured: true,
+          outcome: 'empty',
+          credentialSource,
+          maskedAccessKeyId,
+          source: result.source,
+          fetchedAt,
+          cached: false,
+          summary: summarize([]),
+          coupons: [],
+          emptyCheck: result.emptyCheck || null,
+          diagnostics: buildDiagnostics({
+            version: PLUGIN_VERSION,
+            generatedAt: fetchedAt,
+            accessKeyId,
+            secrets: { accessKeyId, accessKeySecret },
+            attempts: result.attempts,
+            error: null,
+            source: result.source,
+            emptyCheck: result.emptyCheck || null,
+          }),
+        }
+      } else {
+        // 失败不写缓存：用户改完权限后点「重试」应立即生效。
+        payload = failurePayload({
+          accessKeyId,
+          accessKeySecret,
+          credentialSource,
+          maskedAccessKeyId,
+          error: result.error,
+          attempts: result.attempts,
+          outcome: result.status === 'no_permission' ? 'no_permission' : 'error',
+          fetchedAt,
+        })
+      }
+
+      // 凭据在查询途中被保存/删除时，旧查询结果不能回填到新凭据的状态里。
+      if (state.generation === generation) {
+        if (result.status === 'ok' || result.status === 'empty') {
+          state.cache = payload
+          state.cacheAt = now
+        }
+        state.lastPayload = payload
+      }
+      return payload
+    } finally {
+      if (state.inflight === entry) state.inflight = null
+    }
+  })()
+  entry = { key, promise }
+  state.inflight = entry
+  return promise
 }
 
 function json(res, status, body) {
@@ -337,7 +380,7 @@ function validationFailure(res, check) {
 }
 
 export function apply(ctx) {
-  const state = { cache: null, cacheAt: 0 }
+  const state = { cache: null, cacheAt: 0, lastRefreshAt: 0, lastPayload: null, inflight: null, generation: 0 }
 
   ctx.effect(() => {
     const disposers = []
@@ -409,7 +452,7 @@ export function apply(ctx) {
           } catch (error) {
             deleteError = error
           }
-          state.cache = null
+          invalidateOverviewState(state)
           if (deleteError) {
             const restoredSecret = await restoreCredential(ctx, CREDENTIAL_SECRET, oldSecret.value)
             const restoredId = await restoreCredential(ctx, CREDENTIAL_ID, oldId.value)
@@ -484,7 +527,7 @@ export function apply(ctx) {
         } catch (error) {
           writeError = error
         }
-        state.cache = null
+        invalidateOverviewState(state)
         if (writeError) {
           const restoredId = await restoreCredential(ctx, CREDENTIAL_ID, oldId.value)
           const restoredSecret = await restoreCredential(ctx, CREDENTIAL_SECRET, oldSecret.value)

@@ -318,6 +318,7 @@ test('非权限类的业务错误（如未开通）也不落盘，且不标记�
 test('保存成功：查询、缓存命中、强制刷新、删除', async () => {
   const { routes, store } = makeCtx()
   const mock = mockFetch(action => action === 'DescribeCoupon' ? { body: OK_COUPON } : { body: { Code: 'Success' } })
+  const realNow = Date.now
   try {
     const saved = await callRoute(routes.get('/api/dsh-aliyun-coupon/credentials'), { method: 'POST', body: { accessKeyId: AK_ID, accessKeySecret: AK_SECRET } })
     assert.equal(saved.json.saved, true)
@@ -336,6 +337,8 @@ test('保存成功：查询、缓存命中、强制刷新、删除', async () =>
     const second = await callRoute(routes.get('/api/dsh-aliyun-coupon/overview'), { url: '/api/dsh-aliyun-coupon/overview' })
     assert.equal(second.json.cached, true)
     assert.equal(mock.calls.length, before + 1, '第二次读取应命中 60s 缓存')
+    // refresh=1 有 5 秒最小间隔：把时钟拨过间隔后再验证真正的强制刷新。
+    Date.now = () => realNow() + 6001
     const third = await callRoute(routes.get('/api/dsh-aliyun-coupon/overview'), { url: '/api/dsh-aliyun-coupon/overview?refresh=1' })
     assert.equal(third.json.cached, false)
     assert.equal(mock.calls.length, before + 2)
@@ -345,7 +348,68 @@ test('保存成功：查询、缓存命中、强制刷新、删除', async () =>
     assert.equal(store.size, 0)
     const afterRemove = await callRoute(routes.get('/api/dsh-aliyun-coupon/overview'), { url: '/api/dsh-aliyun-coupon/overview' })
     assert.equal(afterRemove.json.outcome, 'unconfigured')
-  } finally { mock.restore() }
+  } finally { Date.now = realNow; mock.restore() }
+})
+
+test('refresh=1 有 5 秒最小间隔：间隔内返回上次结果并带 retryAfterMs，不打上游', async () => {
+  const { routes } = makeCtx()
+  const mock = mockFetch(action => action === 'DescribeCoupon' ? { body: OK_COUPON } : { body: { Code: 'Success' } })
+  const realNow = Date.now
+  try {
+    await callRoute(routes.get('/api/dsh-aliyun-coupon/credentials'), { method: 'POST', body: { accessKeyId: AK_ID, accessKeySecret: AK_SECRET } })
+    const base = realNow()
+    Date.now = () => base
+    const first = await callRoute(routes.get('/api/dsh-aliyun-coupon/overview'), { url: '/api/dsh-aliyun-coupon/overview' })
+    assert.equal(first.json.cached, false)
+    const before = mock.calls.length
+
+    Date.now = () => base + 2000
+    const early = await callRoute(routes.get('/api/dsh-aliyun-coupon/overview'), { url: '/api/dsh-aliyun-coupon/overview?refresh=1' })
+    assert.equal(early.json.ok, true)
+    assert.equal(early.json.cached, true)
+    assert.equal(early.json.refreshThrottled, true)
+    assert.equal(early.json.retryAfterMs, 3000)
+    assert.equal(early.json.coupons.length, 1)
+    assert.equal(mock.calls.length, before, '5 秒内 refresh=1 不应请求上游')
+
+    Date.now = () => base + 5000
+    const later = await callRoute(routes.get('/api/dsh-aliyun-coupon/overview'), { url: '/api/dsh-aliyun-coupon/overview?refresh=1' })
+    assert.equal(later.json.cached, false)
+    assert.equal(later.json.refreshThrottled, undefined)
+    assert.equal(mock.calls.length, before + 1, '满 5 秒后允许真正刷新')
+  } finally { Date.now = realNow; mock.restore() }
+})
+
+test('overview 并发请求合并为一次上游查询', async () => {
+  const { routes } = makeCtx()
+  let hold = false
+  let release
+  let markStarted
+  const gate = new Promise(resolve => { release = resolve })
+  const started = new Promise(resolve => { markStarted = resolve })
+  const mock = mockFetch(async action => {
+    if (action === 'DescribeCoupon') {
+      if (hold) { markStarted(); await gate }
+      return { body: OK_COUPON }
+    }
+    return { body: { Code: 'Success' } }
+  })
+  try {
+    await callRoute(routes.get('/api/dsh-aliyun-coupon/credentials'), { method: 'POST', body: { accessKeyId: AK_ID, accessKeySecret: AK_SECRET } })
+    const before = mock.calls.length
+    hold = true
+    const url = '/api/dsh-aliyun-coupon/overview?refresh=1'
+    const pending = [0, 1, 2].map(() => callRoute(routes.get('/api/dsh-aliyun-coupon/overview'), { url }))
+    await started
+    release()
+    const results = await Promise.all(pending)
+    for (const res of results) {
+      assert.equal(res.json.ok, true)
+      assert.equal(res.json.cached, false)
+      assert.equal(res.json.coupons.length, 1)
+    }
+    assert.equal(mock.calls.length, before + 1, '三个并发 overview 只能触发一轮上游请求')
+  } finally { release(); mock.restore() }
 })
 
 test('overview 透传分页信息：超过 50 张时全部返回并给出完整分页标记', async () => {
