@@ -117,6 +117,20 @@ test('拒绝非回环 remoteAddress 与非本机 Host', async () => {
   assert.equal(store.size, 0)
 })
 
+test('拒绝 127. 前缀的域名（防 DNS rebinding）', async () => {
+  const { routes, store } = makeCtx()
+  const handler = routes.get('/api/dsh-aliyun-coupon/credentials')
+  const host = await callRoute(handler, { method: 'POST', host: '127.evil.com:60460', body: { accessKeyId: AK_ID, accessKeySecret: AK_SECRET } })
+  assert.equal(host.status, 403)
+  assert.equal(host.json.error.code, 'NotTrusted')
+  const origin = await callRoute(handler, { method: 'POST', headers: { origin: 'http://127.evil.com' }, body: { accessKeyId: AK_ID, accessKeySecret: AK_SECRET } })
+  assert.equal(origin.status, 403)
+  assert.equal(origin.json.error.code, 'NotTrusted')
+  const goodOrigin = await callRoute(routes.get('/api/dsh-aliyun-coupon/overview'), { headers: { origin: 'http://127.0.0.1:60460' } })
+  assert.equal(goodOrigin.status, 200)
+  assert.equal(store.size, 0)
+})
+
 test('格式不对时 400，并给出字段级错误码', async () => {
   const { routes } = makeCtx()
   const mock = mockFetch(() => { throw new Error('should not fetch') })

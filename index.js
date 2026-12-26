@@ -224,7 +224,7 @@ function hostnameOf(hostHeader) {
 }
 
 function isLoopbackName(name) {
-  return name === '127.0.0.1' || name === 'localhost' || name === '::1' || name === '[::1]' || name.startsWith('127.')
+  return /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(name) || name === 'localhost' || name === '::1' || name === '[::1]'
 }
 
 /** 只接受本机来源：拒绝任何经代理转发或跨站发起的请求。 */
