@@ -79,6 +79,17 @@ test('字段归一化与旧版保持一致', () => {
   assert.equal(c.scope, 'ECS · 按量付费')
 })
 
+test('normalizeStatus 先判 Unused/NotUsed 再判 used，不把未使用误判成已用完', () => {
+  assert.equal(normalizeStatus('Unused'), 'available')
+  assert.equal(normalizeStatus('UNUSED'), 'available')
+  assert.equal(normalizeStatus('NotUsed'), 'available')
+  assert.equal(normalizeStatus('NOT_USED'), 'available')
+  assert.equal(normalizeStatus('not used'), 'available')
+  assert.equal(normalizeStatus('used'), 'used')
+  assert.equal(fromDescribeCoupon(describeItem({ Status: 'Unused' })).status, 'available')
+  assert.equal(fromCashCoupon({ CashCouponNo: 'CASH12345678', Status: 'NotUsed' }).status, 'available')
+})
+
 test('summarize 只把可用券计入剩余/面额，并给出最近到期', () => {
   const coupons = [
     fromDescribeCoupon(describeItem({ RemainAmount: '100', Amount: '200', EndTime: '2027-03-01' })),
