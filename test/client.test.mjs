@@ -153,3 +153,101 @@ test('空/失败混合时不再只怪探针：空态文案通用化，测试连�
   assert.match(source, /t\('testPassPermissionWarning'\)/)
   assert.match(source, /t\('guideEyebrowTestWarning'\)/)
 })
+
+test('所有主题变量的使用都带插件自有 fallback，浅深色均有显式值', () => {
+  const aliasUses = [...css.matchAll(/var\(--dsw-alias-[a-z0-9-]+/g)]
+  const withFallback = [...css.matchAll(/var\(--dsw-alias-[a-z0-9-]+,\s*var\(--alyc-([a-z0-9-]+)\)\)/g)]
+  assert.ok(aliasUses.length > 0)
+  assert.equal(withFallback.length, aliasUses.length, '存在没有 fallback 的 --dsw-alias-* 用法')
+
+  const light = css.match(/(?:^|\n)\.alyc-page\{([^}]*)\}/)?.[1] || ''
+  const dark = css.match(/body\[data-ds-dark-theme\] \.alyc-page\{([^}]*)\}/)?.[1] || ''
+  for (const name of new Set(withFallback.map((match) => match[1]))) {
+    assert.match(light, new RegExp(`--alyc-${name}:(?:#[0-9a-f]{6}|rgba?\\([^)]*\\))`), `浅色缺少 --alyc-${name}`)
+    assert.match(dark, new RegExp(`--alyc-${name}:(?:#[0-9a-f]{6}|rgba?\\([^)]*\\))`), `深色缺少 --alyc-${name}`)
+  }
+})
+
+test('普通按钮、输入框、链接、过期/其他 chip、代码块的 fallback 与焦点样式齐全', () => {
+  assert.match(css, /\.alyc-btn\{[^}]*border:1px solid var\(--dsw-alias-border-l2,var\(--alyc-border\)\)/)
+  assert.match(css, /\.alyc-btn\{[^}]*background:var\(--dsw-alias-bg-layer-1,var\(--alyc-surface\)\)/)
+  assert.match(css, /\.alyc-btn\{[^}]*color:var\(--dsw-alias-label-secondary,var\(--alyc-text-2\)\)/)
+  assert.match(cssRule('.alyc-btn:hover:not(:disabled)'), /background:var\(--dsw-alias-interactive-bg-hover,var\(--alyc-hover\)\)/)
+  assert.match(cssRule('.alyc-btn:hover:not(:disabled)'), /color:var\(--dsw-alias-label-primary,var\(--alyc-text\)\)/)
+  assert.match(cssRule('.alyc-btn:focus-visible'), /outline:2px solid var\(--alyc-focus\)/)
+  assert.match(cssRule('.alyc-btn:focus-visible'), /outline-offset:2px/)
+
+  assert.match(css, /\.alyc-input\{[^}]*border:1px solid var\(--dsw-alias-border-l2,var\(--alyc-border\)\)/)
+  assert.match(css, /\.alyc-input\{[^}]*background:var\(--dsw-alias-bg-layer-1,var\(--alyc-surface\)\)/)
+  assert.match(css, /\.alyc-input\{[^}]*color:var\(--dsw-alias-label-primary,var\(--alyc-text\)\)/)
+  assert.match(cssRule('.alyc-input:focus-visible'), /outline:2px solid var\(--alyc-focus\)/)
+
+  assert.match(cssRule('.alyc-link'), /color:var\(--dsw-alias-label-secondary,var\(--alyc-link\)\)/)
+  assert.match(cssRule('.alyc-link'), /border-bottom:1px dashed var\(--dsw-alias-border-l3,var\(--alyc-border-strong\)\)/)
+  assert.match(cssRule('.alyc-link:hover'), /color:var\(--dsw-alias-label-primary,var\(--alyc-link-hover\)\)/)
+  assert.match(cssRule('.alyc-link:focus-visible'), /outline:2px solid var\(--alyc-focus\)/)
+
+  assert.match(cssRule('.alyc-chip--expired'), /color:var\(--dsw-alias-label-secondary,var\(--alyc-neutral-text\)\)/)
+  assert.match(cssRule('.alyc-chip--expired'), /background:var\(--dsw-alias-bg-layer-3,var\(--alyc-neutral-bg\)\)/)
+  assert.match(cssRule('.alyc-chip--expired'), /border-color:var\(--dsw-alias-border-l2,var\(--alyc-neutral-border\)\)/)
+  assert.match(cssRule('.alyc-chip--other'), /color:var\(--alyc-neutral-text\)/)
+  assert.match(cssRule('.alyc-chip--other'), /background:var\(--alyc-neutral-bg\)/)
+  assert.match(cssRule('.alyc-chip--other'), /border-color:var\(--alyc-neutral-border\)/)
+
+  assert.match(css, /\.alyc-codeBlock\{[^}]*background:var\(--dsw-alias-bg-layer-3,var\(--alyc-surface-3\)\)/)
+  assert.match(css, /\.alyc-codeBlock\{[^}]*color:var\(--dsw-alias-label-secondary,var\(--alyc-text-2\)\)/)
+})
+
+/** WCAG 2.x 相对亮度与对比度；只用于本文件里由插件显式定义的 #rrggbb 色值。 */
+function luminance(color) {
+  const channels = [1, 3, 5].map((index) => parseInt(color.slice(index, index + 2), 16) / 255)
+  const linear = channels.map((value) => (value <= 0.03928 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4))
+  return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+}
+
+function contrast(foreground, background) {
+  const a = luminance(foreground)
+  const b = luminance(background)
+  return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05)
+}
+
+test('浅色与深色下插件文字/按钮/输入/链接/chip/codeBlock 对比度达到 AA，控件边界与焦点达到 3:1', () => {
+  const lightBlock = css.match(/(?:^|\n)\.alyc-page\{([^}]*)\}/)?.[1] || ''
+  const darkBlock = css.match(/body\[data-ds-dark-theme\] \.alyc-page\{([^}]*)\}/)?.[1] || ''
+  const parse = (block) => Object.fromEntries(
+    [...block.matchAll(/--alyc-([a-z0-9-]+):(#[0-9a-f]{6})(?=;|$|\})/gm)].map((match) => [match[1], match[2]]),
+  )
+  const light = parse(lightBlock)
+  const dark = { ...light, ...parse(darkBlock) }
+
+  const textPairs = [
+    ['text', 'surface'], ['text', 'surface-2'], ['text', 'surface-3'],
+    ['text-2', 'surface'], ['text-2', 'surface-2'], ['text-2', 'surface-3'],
+    ['text-3', 'surface'], ['text-3', 'surface-2'], ['text-3', 'surface-3'],
+    ['link', 'surface'], ['link', 'surface-2'], ['link-hover', 'surface'], ['link-hover', 'surface-2'],
+    ['neutral-text', 'neutral-bg'],
+    ['focus', 'surface'], ['focus', 'surface-2'], ['focus', 'surface-3'],
+  ]
+  const borderPairs = [
+    ['border', 'surface'], ['border', 'surface-2'], ['border', 'surface-3'],
+    ['border-strong', 'surface'], ['border-strong', 'surface-2'], ['border-strong', 'surface-3'],
+    ['neutral-border', 'surface'], ['neutral-border', 'surface-2'], ['neutral-border', 'surface-3'],
+    ['neutral-border', 'neutral-bg'],
+  ]
+  for (const [theme, colors] of Object.entries({ light, dark })) {
+    for (const [fg, bg] of textPairs) {
+      const ratio = contrast(colors[fg], colors[bg])
+      assert.ok(ratio >= 4.5, `${theme}: --alyc-${fg} on --alyc-${bg} = ${ratio.toFixed(2)} < 4.5`)
+    }
+    for (const [fg, bg] of borderPairs) {
+      const ratio = contrast(colors[fg], colors[bg])
+      assert.ok(ratio >= 3, `${theme}: --alyc-${fg} on --alyc-${bg} = ${ratio.toFixed(2)} < 3`)
+    }
+    for (const [fg, bg] of [['text-2', 'surface-3']]) {
+      assert.ok(contrast(colors[fg], colors[bg]) >= 4.5, `${theme}: codeBlock 对比度不足`)
+    }
+  }
+  for (const background of ['#2563eb', '#1d4ed8', '#1e40af']) {
+    assert.ok(contrast('#ffffff', background) >= 4.5, `主按钮白字在 ${background} 上对比度不足`)
+  }
+})
